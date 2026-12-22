@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Ambiente e segredos
+.env
+
+# Planilhas e dados de clientes nunca vão para o repositório
+*.xlsx
+*.xls
+*.csv
+uploads/
+historico.json
+
+# Sistema e editor
+.DS_Store
+desktop.ini
+Thumbs.db
+.vscode/
+.idea/
+
+# Node (caso o frontend evolua para build)
+node_modules/
+dist/

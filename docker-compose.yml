@@ -1,0 +1,19 @@
+services:
+  backend:
+    build: .
+    environment:
+      # Origens do frontend autorizadas a chamar a API.
+      CORS_ORIGENS: "http://localhost:8080,http://127.0.0.1:8080"
+    ports:
+      - "5000:5000"
+    restart: unless-stopped
+
+  frontend:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./frontend:/usr/share/nginx/html:ro
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
+    restart: unless-stopped

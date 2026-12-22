@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Aurimetrics — Sua planilha virando relatório</title>
+  <meta name="description" content="Envie sua planilha e receba um dashboard completo em segundos: vendas, contabilidade ou advocacia.">
+  <link rel="stylesheet" href="estilo.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" defer></script>
+  <script src="script.js" defer></script>
+</head>
+<body>
+  <header class="topo">
+    <div class="container topo-conteudo">
+      <div class="marca">
+        <span class="marca-simbolo" aria-hidden="true">A</span>
+        <span class="marca-nome">Auri<strong>metrics</strong></span>
+      </div>
+      <span class="topo-selo">Relatórios automáticos</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <h1>Sua planilha virando relatório em segundos</h1>
+      <p>Escolha a área da sua empresa, envie a planilha e receba um dashboard
+         completo — sem montar gráfico na mão e sem fórmula quebrada.</p>
+    </section>
+
+    <section class="painel" aria-labelledby="titulo-envio">
+      <h2 id="titulo-envio">1. Escolha o modelo</h2>
+      <div id="modelos" class="modelos" role="radiogroup" aria-label="Modelo de relatório"></div>
+      <p id="colunas-esperadas" class="colunas-esperadas"></p>
+
+      <h2>2. Envie a planilha</h2>
+      <div id="area-envio" class="area-envio" tabindex="0" role="button"
+           aria-label="Enviar planilha: clique ou arraste o arquivo aqui">
+        <p class="area-envio-titulo">Arraste a planilha aqui ou clique para escolher</p>
+        <p class="area-envio-ajuda">Excel (.xlsx) ou CSV, até 10 MB</p>
+        <p id="nome-arquivo" class="nome-arquivo"></p>
+      </div>
+      <input type="file" id="arquivo" accept=".xlsx,.xls,.csv" hidden>
+
+      <div class="acoes">
+        <button id="btn-gerar" class="btn btn-principal" disabled>Gerar dashboard</button>
+        <button id="btn-exemplo" class="btn btn-secundario" type="button">Usar planilha de exemplo</button>
+      </div>
+
+      <p id="mensagem" class="mensagem" role="status" aria-live="polite"></p>
+    </section>
+
+    <section id="resultado" class="resultado" hidden aria-labelledby="titulo-resultado">
+      <div class="resultado-cabecalho">
+        <h2 id="titulo-resultado">Dashboard</h2>
+        <span id="resultado-info" class="resultado-info"></span>
+      </div>
+      <div id="kpis" class="kpis"></div>
+      <div id="graficos" class="graficos"></div>
+      <div class="painel tabela-painel">
+        <h3 id="titulo-tabela">Detalhes</h3>
+        <div class="tabela-rolagem">
+          <table id="tabela"></table>
+        </div>
+      </div>
+    </section>
+
+    <section id="estado-vazio" class="estado-vazio">
+      <p>Nenhum relatório gerado ainda. Envie uma planilha ou use a de exemplo
+         para ver o dashboard funcionando.</p>
+    </section>
+  </main>
+
+  <footer class="rodape">
+    <div class="container">
+      <p>Aurimetrics — relatórios automáticos para empresas de todos os tamanhos.</p>
+    </div>
+  </footer>
+</body>
+</html>
