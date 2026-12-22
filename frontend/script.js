@@ -8,6 +8,7 @@ let modeloSelecionado = "vendas";
 let arquivoSelecionado = null;
 let modelosDisponiveis = [];
 let graficosAtivos = [];
+let ultimoResultado = null;
 
 const el = (id) => document.getElementById(id);
 
@@ -20,6 +21,12 @@ function mostrarMensagem(texto, tipo = "") {
 function formatarValor(valor, formato) {
   if (formato === "moeda") {
     return valor.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+  }
+  if (formato === "percentual") {
+    return Number(valor).toLocaleString("pt-BR") + "%";
+  }
+  if (formato === "multiplo") {
+    return Number(valor).toLocaleString("pt-BR") + "x";
   }
   return Number(valor).toLocaleString("pt-BR");
 }
@@ -109,6 +116,7 @@ function configurarEnvio() {
 
   el("btn-gerar").addEventListener("click", gerarDashboard);
   el("btn-exemplo").addEventListener("click", usarExemplo);
+  el("btn-pdf").addEventListener("click", baixarPdf);
 }
 
 async function gerarDashboard() {
@@ -170,6 +178,46 @@ const EXEMPLOS = {
     "1003456-78.2026;Maria Souza;Família;Em andamento;05/03/2027;8000,00",
     "1004567-89.2026;Comércio Beta;Tributário;Encerrado;15/11/2026;15000,00",
   ],
+  financeiro: [
+    "Vencimento;Descrição;Categoria;Tipo;Valor;Status",
+    "10/01/2026;Mensalidade cliente A;Clientes;Receber;2500,00;Recebido",
+    "15/01/2026;Aluguel;Estrutura;Pagar;1800,00;Pago",
+    "10/02/2026;Mensalidade cliente A;Clientes;Receber;2500,00;Pendente",
+    "12/02/2026;Fornecedor de material;Operação;Pagar;940,00;Pendente",
+    "20/02/2026;Mensalidade cliente B;Clientes;Receber;1700,00;Pendente",
+    "05/03/2026;Impostos;Tributos;Pagar;620,00;Pendente",
+  ],
+  estoque: [
+    "Produto;Categoria;Quantidade em estoque;Estoque mínimo;Custo unitário;Fornecedor",
+    "Camiseta básica;Vestuário;120;30;25,00;Confecção Sul",
+    "Tênis corrida;Calçados;18;20;180,00;Esporte Total",
+    "Mochila urbana;Acessórios;45;15;70,00;Bolsas Prime",
+    "Relógio esportivo;Acessórios;4;10;220,00;Tech Time",
+    "Boné aba reta;Vestuário;0;12;18,00;Confecção Sul",
+  ],
+  rh: [
+    "Funcionário;Departamento;Cargo;Admissão;Salário;Status",
+    "Ana Souza;Comercial;Vendedora;10/01/2025;3200,00;Ativo",
+    "Bruno Lima;Comercial;Gerente;15/03/2024;7500,00;Ativo",
+    "Carla Mendes;Financeiro;Analista;02/06/2025;4800,00;Ativo",
+    "Diego Rocha;Operação;Auxiliar;20/01/2026;2400,00;Ativo",
+    "Elisa Prado;Comercial;Vendedora;05/05/2023;3100,00;Desligado",
+  ],
+  marketing: [
+    "Data;Campanha;Canal;Investimento;Cliques;Conversões;Receita gerada",
+    "05/01/2026;Verão 2026;Instagram;800,00;2400;96;5200,00",
+    "12/01/2026;Busca marca;Google;600,00;1500;75;4300,00",
+    "03/02/2026;Verão 2026;Instagram;950,00;2900;121;6800,00",
+    "10/02/2026;Remarketing;Google;400,00;900;54;3100,00",
+  ],
+  atendimento: [
+    "Data;Cliente;Canal;Atendente;Assunto;Status;Tempo de resposta (h);Satisfação",
+    "05/01/2026;Loja Alfa;WhatsApp;Ana;Dúvida de produto;Resolvido;0,5;5",
+    "06/01/2026;Mercado Beta;E-mail;Bruno;Troca;Resolvido;4;4",
+    "12/01/2026;Padaria Sol;WhatsApp;Ana;Orçamento;Em andamento;1;",
+    "03/02/2026;Loja Alfa;Telefone;Carla;Suporte;Resolvido;2;5",
+    "10/02/2026;Oficina Reis;WhatsApp;Bruno;Reclamação;Resolvido;6;3",
+  ],
 };
 
 function usarExemplo() {
@@ -182,7 +230,41 @@ function usarExemplo() {
 
 // ---------- Dashboard ----------
 
+async function baixarPdf() {
+  if (!ultimoResultado) return;
+  const botao = el("btn-pdf");
+  botao.disabled = true;
+  botao.textContent = "Gerando PDF...";
+  try {
+    const resposta = await fetch(`${API_BASE}/api/relatorio-pdf`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(ultimoResultado),
+    });
+    if (!resposta.ok) {
+      const dados = await resposta.json().catch(() => ({}));
+      mostrarMensagem(dados.erro || "Não foi possível gerar o PDF.", "erro");
+      return;
+    }
+    const arquivo = await resposta.blob();
+    const endereco = URL.createObjectURL(arquivo);
+    const link = document.createElement("a");
+    link.href = endereco;
+    link.download = "relatorio-aurimetrics.pdf";
+    link.click();
+    URL.revokeObjectURL(endereco);
+    mostrarMensagem("Relatório em PDF baixado.", "sucesso");
+  } catch {
+    mostrarMensagem(
+      "Não consegui falar com o servidor para gerar o PDF.", "erro");
+  } finally {
+    botao.disabled = false;
+    botao.textContent = "Baixar relatório em PDF";
+  }
+}
+
 function desenharDashboard(dados) {
+  ultimoResultado = dados;
   el("estado-vazio").hidden = true;
   el("resultado").hidden = false;
   el("titulo-resultado").textContent = `Dashboard — ${dados.modelo_nome}`;
@@ -277,7 +359,7 @@ function desenharTabela(tabela) {
     registro.forEach((valor, indice) => {
       const celula = document.createElement("td");
       const ehDinheiro = typeof valor === "number" &&
-        /valor|receita|honor/i.test(tabela.colunas[indice] || "");
+        /valor|receita|honor|sal[aá]rio|investimento|custo/i.test(tabela.colunas[indice] || "");
       celula.textContent = ehDinheiro ? formatarValor(valor, "moeda") : valor;
       linha.appendChild(celula);
     });

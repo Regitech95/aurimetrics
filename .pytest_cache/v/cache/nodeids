@@ -1,0 +1,17 @@
+[
+  "tests/test_processamento.py::test_advocacia_conta_ativos_e_honorarios",
+  "tests/test_processamento.py::test_arquivo_invalido",
+  "tests/test_processamento.py::test_atendimento_resolucao_e_satisfacao",
+  "tests/test_processamento.py::test_coluna_obrigatoria_faltando",
+  "tests/test_processamento.py::test_contabilidade_separa_receitas_e_despesas",
+  "tests/test_processamento.py::test_estoque_valor_e_reposicao",
+  "tests/test_processamento.py::test_extensao_nao_suportada",
+  "tests/test_processamento.py::test_financeiro_contas_a_pagar_e_receber",
+  "tests/test_processamento.py::test_marketing_investimento_e_retorno",
+  "tests/test_processamento.py::test_modelo_desconhecido",
+  "tests/test_processamento.py::test_planilha_vazia",
+  "tests/test_processamento.py::test_relatorio_pdf_gera_arquivo_valido",
+  "tests/test_processamento.py::test_rh_folha_e_ativos",
+  "tests/test_processamento.py::test_vendas_aceita_colunas_sem_acento_e_alias",
+  "tests/test_processamento.py::test_vendas_calcula_receita_e_ticket"
+]

@@ -22,7 +22,10 @@ por módulos sem reconstruir a base.
 - Valores no formato brasileiro (1.234,56) e datas dd/mm/aaaa
 - Dashboard com KPIs, gráficos e tabela — somente com os dados reais da
   planilha enviada, sem número fictício misturado
-- Planilha de exemplo embutida para testar sem ter arquivo em mãos
+- Planilha de exemplo embutida para cada modelo, para testar sem ter arquivo em mãos
+- **Relatório em PDF** pronto para reunião: cabeçalho, indicadores, gráficos
+  de barras com os agrupamentos e tabela de detalhes, gerado no servidor
+  a partir do resultado da tela (botão "Baixar relatório em PDF")
 - Mensagens de erro claras em português quando falta coluna ou o arquivo
   está inválido
 
@@ -33,6 +36,11 @@ por módulos sem reconstruir a base.
 | **Vendas e lojas** | Data, Produto, Valor | Receita total, ticket médio, itens vendidos, receita por mês/categoria/vendedor/região e ranking de produtos |
 | **Contabilidade e financeiro** | Data, Descrição, Tipo, Valor | Receitas, despesas, saldo do período, fluxo mensal e despesas por categoria |
 | **Advocacia** | Processo, Cliente | Processos ativos, honorários previstos, prazos dos próximos 30 dias, processos por status e honorários por área |
+| **Financeiro** | Vencimento, Descrição, Tipo, Valor | A receber e a pagar em aberto, saldo previsto, contas vencidas, fluxo por mês de vencimento e próximos vencimentos |
+| **Estoque** | Produto, Quantidade em estoque | Unidades e valor em estoque, itens abaixo do mínimo, valor por categoria e lista de reposição |
+| **Recursos humanos** | Funcionário, Salário | Funcionários ativos, folha salarial mensal, salário médio, folha e quadro por departamento, admissões por mês |
+| **Marketing** | Data, Campanha, Investimento | Investimento, cliques, conversões, custo por conversão, receita e retorno sobre investimento, por mês/canal/campanha |
+| **Atendimento** | Data, Status | Atendimentos, taxa de resolução, tempo médio de resposta, satisfação média, por mês/canal/assunto/atendente |
 
 Colunas opcionais de cada modelo enriquecem o dashboard quando presentes
 (ex.: Categoria, Vendedor e Região em Vendas; Prazo e Honorários em Advocacia).
@@ -44,7 +52,8 @@ aurimetrics/
 ├── backend/
 │   ├── app.py            # servidor Flask: rotas, segurança e limites
 │   ├── modelos.py        # definição dos modelos por área (colunas e aliases)
-│   └── processamento.py  # leitura da planilha e cálculo dos indicadores
+│   ├── processamento.py  # leitura da planilha e cálculo dos indicadores
+│   └── relatorio.py      # geração do relatório em PDF para reunião
 ├── frontend/
 │   ├── index.html        # página do portal
 │   ├── estilo.css        # identidade visual
@@ -68,6 +77,7 @@ servidor e, no futuro, processar planilhas em fila sem mudar a lógica.
 | `/api/saude` | GET | Verificação de saúde do serviço |
 | `/api/modelos` | GET | Lista os modelos e as colunas esperadas |
 | `/api/processar` | POST | Recebe `planilha` (arquivo) e `modelo` (texto) e devolve o dashboard em JSON |
+| `/api/relatorio-pdf` | POST | Recebe o resultado do dashboard em JSON e devolve o relatório em PDF |
 
 ## Como rodar
 
@@ -122,10 +132,13 @@ python -m pytest tests/ -v
 
 ## Roadmap
 
+- [x] Modelos por área: vendas, contabilidade, advocacia, financeiro,
+      estoque, recursos humanos, marketing e atendimento
+- [x] Exportação do relatório em PDF para reunião
 - [ ] Login de usuários e empresas isoladas (multi-tenant)
 - [ ] Histórico de relatórios gerados por empresa
-- [ ] Exportação do relatório em PDF e Excel
-- [ ] Novos modelos: estoque, financeiro pessoal, recursos humanos
+- [ ] Exportação em Excel e apresentação (slides) para reunião
+- [ ] Comparativo com o período anterior e relatório agendado
 - [ ] Processamento em fila para planilhas grandes e muitos acessos simultâneos
 - [ ] Planos por assinatura (pequena, média e grande empresa)
 - [ ] Termos de uso e política de privacidade (LGPD)

@@ -121,6 +121,8 @@ body {
   margin: 6px 0 18px;
 }
 .resultado-info { color: var(--texto-suave); font-size: 0.9rem; }
+.btn-pdf { margin-left: auto; padding: 10px 18px; font-size: 0.95rem; }
+@media (max-width: 560px) { .btn-pdf { margin-left: 0; width: 100%; } }
 
 .kpis {
   display: grid; gap: 14px; margin-bottom: 22px;

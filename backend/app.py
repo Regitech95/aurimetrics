@@ -8,12 +8,13 @@ o conteúdo é lido em memória e descartado ao fim da requisição.
 import logging
 import os
 
-from flask import Flask, jsonify, request
+from flask import Flask, Response, jsonify, request
 from flask_cors import CORS
 from werkzeug.utils import secure_filename
 
 from modelos import listar_modelos
 from processamento import ErroPlanilha, processar
+from relatorio import gerar_pdf
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(message)s")
@@ -63,6 +64,22 @@ def processar_planilha():
         return jsonify({"erro": "Algo deu errado ao processar a planilha. Tente novamente."}), 500
 
     return jsonify(resultado)
+
+
+@app.post("/api/relatorio-pdf")
+def relatorio_pdf():
+    """Gera o PDF de reunião a partir do resultado já calculado na tela."""
+    resultado = request.get_json(silent=True)
+    if not isinstance(resultado, dict) or not resultado.get("kpis"):
+        return jsonify({"erro": "Gere o dashboard antes de baixar o relatório."}), 400
+    try:
+        pdf = gerar_pdf(resultado)
+    except Exception:
+        logger.exception("Falha inesperada ao gerar relatório em PDF")
+        return jsonify({"erro": "Algo deu errado ao gerar o PDF. Tente novamente."}), 500
+    return Response(pdf, mimetype="application/pdf", headers={
+        "Content-Disposition": "attachment; filename=relatorio-aurimetrics.pdf",
+    })
 
 
 @app.errorhandler(413)

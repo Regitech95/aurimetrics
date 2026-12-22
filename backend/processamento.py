@@ -281,10 +281,265 @@ def _dashboard_advocacia(df):
     return kpis, graficos, tabela
 
 
+def _dashboard_financeiro(df):
+    df["valor"] = _numero(df["valor"]).abs()
+    df["data"] = _data(df["data"])
+    df = df.dropna(subset=["data"])
+    if df.empty:
+        raise ErroPlanilha("Nenhuma data válida encontrada na coluna Vencimento.")
+
+    tipo = df["tipo"].map(_normalizar_texto)
+    eh_receber = tipo.isin(["receber", "a receber", "receita", "entrada", "credito"])
+    eh_pagar = tipo.isin(["pagar", "a pagar", "despesa", "saida", "debito"])
+    if not (eh_receber | eh_pagar).any():
+        raise ErroPlanilha(
+            "A coluna Tipo precisa indicar Pagar ou Receber em cada conta.")
+
+    if "status" in df.columns:
+        status = df["status"].map(_normalizar_texto)
+        quitado = status.isin(["pago", "recebido", "quitado", "baixado", "sim"])
+    else:
+        quitado = pd.Series(False, index=df.index)
+    hoje = pd.Timestamp.today().normalize()
+    vencido = (~quitado) & (df["data"] < hoje)
+
+    a_receber = float(df.loc[eh_receber & ~quitado, "valor"].sum())
+    a_pagar = float(df.loc[eh_pagar & ~quitado, "valor"].sum())
+    kpis = [
+        _kpi("A receber (em aberto)", round(a_receber, 2), "moeda"),
+        _kpi("A pagar (em aberto)", round(a_pagar, 2), "moeda"),
+        _kpi("Saldo previsto", round(a_receber - a_pagar, 2), "moeda"),
+        _kpi("Contas vencidas", int(vencido.sum())),
+    ]
+
+    rotulos_r, valores_r = _por_mes(df.loc[eh_receber, "data"],
+                                    df.loc[eh_receber, "valor"])
+    rotulos_p, valores_p = _por_mes(df.loc[eh_pagar, "data"],
+                                    df.loc[eh_pagar, "valor"])
+    meses = sorted(set(rotulos_r) | set(rotulos_p),
+                   key=lambda r: (int(r.split("/")[1]), MESES.index(r.split("/")[0])))
+    mapa_r, mapa_p = dict(zip(rotulos_r, valores_r)), dict(zip(rotulos_p, valores_p))
+    graficos = [_grafico("A receber x a pagar por mês de vencimento", "barra", meses,
+                         [("A receber", [mapa_r.get(m, 0) for m in meses]),
+                          ("A pagar", [mapa_p.get(m, 0) for m in meses])])]
+    if "categoria" in df.columns:
+        rotulos, valores = _ranking(df["categoria"].fillna("Não informado"),
+                                    df["valor"])
+        graficos.append(_grafico("Valores por categoria", "rosca", rotulos,
+                                 [("Valor", valores)]))
+
+    pendentes = df[~quitado].sort_values("data")
+    tabela = _tabela(pendentes, ["data", "descricao", "categoria", "tipo", "valor"])
+    tabela["titulo"] = "Próximos vencimentos em aberto"
+    return kpis, graficos, tabela
+
+
+def _dashboard_estoque(df):
+    df["quantidade"] = _numero(df["quantidade"])
+    if "custo" in df.columns:
+        df["custo"] = _numero(df["custo"])
+    else:
+        df["custo"] = 0
+    if "estoque_minimo" in df.columns:
+        df["estoque_minimo"] = _numero(df["estoque_minimo"])
+    else:
+        df["estoque_minimo"] = 0
+    df["valor_estoque"] = df["quantidade"] * df["custo"]
+    abaixo = df["quantidade"] < df["estoque_minimo"]
+    zerados = df["quantidade"] <= 0
+
+    kpis = [
+        _kpi("Itens cadastrados", int(len(df))),
+        _kpi("Unidades em estoque", int(df["quantidade"].sum())),
+        _kpi("Valor em estoque", round(float(df["valor_estoque"].sum()), 2), "moeda"),
+        _kpi("Abaixo do mínimo", int(abaixo.sum())),
+    ]
+
+    graficos = []
+    if "categoria" in df.columns:
+        rotulos, valores = _ranking(df["categoria"].fillna("Não informado"),
+                                    df["valor_estoque"])
+        graficos.append(_grafico("Valor em estoque por categoria", "rosca",
+                                 rotulos, [("Valor", valores)]))
+        rotulos, valores = _ranking(df["categoria"].fillna("Não informado"),
+                                    df["quantidade"])
+        graficos.append(_grafico("Unidades por categoria", "barra", rotulos,
+                                 [("Unidades", valores)]))
+    rotulos, valores = _ranking(df["produto"], df["valor_estoque"])
+    graficos.append(_grafico("Produtos com maior valor parado", "barra", rotulos,
+                             [("Valor", valores)]))
+
+    reposicao = df[abaixo | zerados].sort_values("quantidade")
+    if reposicao.empty:
+        reposicao = df.sort_values("quantidade").head(10)
+    tabela = _tabela(reposicao, ["produto", "categoria", "quantidade",
+                                 "estoque_minimo", "fornecedor"])
+    tabela["titulo"] = "Itens para reposição"
+    return kpis, graficos, tabela
+
+
+def _dashboard_rh(df):
+    df["salario"] = _numero(df["salario"])
+    if "status" not in df.columns:
+        df["status"] = "Ativo"
+    status = df["status"].map(_normalizar_texto)
+    ativos = ~status.isin(["desligado", "demitido", "inativo", "encerrado"])
+    folha = float(df.loc[ativos, "salario"].sum())
+    total_ativos = int(ativos.sum())
+
+    kpis = [
+        _kpi("Funcionários cadastrados", int(len(df))),
+        _kpi("Funcionários ativos", total_ativos),
+        _kpi("Folha salarial mensal", round(folha, 2), "moeda"),
+        _kpi("Salário médio (ativos)",
+             round(folha / total_ativos, 2) if total_ativos else 0, "moeda"),
+    ]
+
+    graficos = []
+    if "departamento" in df.columns:
+        rotulos, valores = _ranking(
+            df.loc[ativos, "departamento"].fillna("Não informado"),
+            df.loc[ativos, "salario"])
+        graficos.append(_grafico("Folha salarial por departamento", "barra",
+                                 rotulos, [("Folha", valores)]))
+        contagem = df.loc[ativos, "departamento"].fillna("Não informado").value_counts()
+        graficos.append(_grafico("Funcionários ativos por departamento", "rosca",
+                                 [str(i) for i in contagem.index],
+                                 [("Funcionários", [int(v) for v in contagem.values])]))
+    if "data_admissao" in df.columns:
+        df["data_admissao"] = _data(df["data_admissao"])
+        admissoes = df["data_admissao"].dropna()
+        if not admissoes.empty:
+            rotulos, valores = _por_mes(admissoes, pd.Series(1, index=admissoes.index))
+            graficos.append(_grafico("Admissões por mês", "linha", rotulos,
+                                     [("Admissões", valores)]))
+
+    tabela = _tabela(df, ["funcionario", "departamento", "cargo",
+                          "data_admissao", "salario", "status"])
+    tabela["titulo"] = "Quadro de funcionários"
+    return kpis, graficos, tabela
+
+
+def _dashboard_marketing(df):
+    df["data"] = _data(df["data"])
+    df = df.dropna(subset=["data"])
+    if df.empty:
+        raise ErroPlanilha("Nenhuma data válida encontrada na coluna Data.")
+    for campo in ["investimento", "cliques", "conversoes", "receita"]:
+        df[campo] = _numero(df[campo]) if campo in df.columns else 0
+
+    investimento = float(df["investimento"].sum())
+    receita = float(df["receita"].sum())
+    conversoes = int(df["conversoes"].sum())
+    kpis = [
+        _kpi("Investimento total", round(investimento, 2), "moeda"),
+        _kpi("Cliques", int(df["cliques"].sum())),
+        _kpi("Conversões", conversoes),
+        _kpi("Custo por conversão",
+             round(investimento / conversoes, 2) if conversoes else 0, "moeda"),
+    ]
+    if receita:
+        kpis.append(_kpi("Receita gerada", round(receita, 2), "moeda"))
+        kpis.append(_kpi("Retorno sobre investimento",
+                         round(receita / investimento, 2) if investimento else 0,
+                         "multiplo"))
+
+    rotulos_i, valores_i = _por_mes(df["data"], df["investimento"])
+    graficos = []
+    if receita:
+        rotulos_r, valores_r = _por_mes(df["data"], df["receita"])
+        meses = sorted(set(rotulos_i) | set(rotulos_r),
+                       key=lambda r: (int(r.split("/")[1]), MESES.index(r.split("/")[0])))
+        mapa_i = dict(zip(rotulos_i, valores_i))
+        mapa_r = dict(zip(rotulos_r, valores_r))
+        graficos.append(_grafico("Investimento x receita por mês", "barra", meses,
+                                 [("Investimento", [mapa_i.get(m, 0) for m in meses]),
+                                  ("Receita", [mapa_r.get(m, 0) for m in meses])]))
+    else:
+        graficos.append(_grafico("Investimento por mês", "linha", rotulos_i,
+                                 [("Investimento", valores_i)]))
+    if "canal" in df.columns:
+        rotulos, valores = _ranking(df["canal"].fillna("Não informado"),
+                                    df["conversoes"])
+        graficos.append(_grafico("Conversões por canal", "rosca", rotulos,
+                                 [("Conversões", valores)]))
+    rotulos, valores = _ranking(df["campanha"], df["investimento"])
+    graficos.append(_grafico("Investimento por campanha", "barra", rotulos,
+                             [("Investimento", valores)]))
+
+    campanhas = (df.groupby("campanha")
+                 .agg(investimento=("investimento", "sum"),
+                      cliques=("cliques", "sum"),
+                      conversoes=("conversoes", "sum"),
+                      receita=("receita", "sum"))
+                 .sort_values("investimento", ascending=False)
+                 .head(10).reset_index())
+    tabela = {"colunas": ["Campanha", "Investimento", "Cliques", "Conversões",
+                          "Receita gerada"],
+              "linhas": [[str(c), round(float(i), 2), int(cl), int(cv),
+                          round(float(r), 2)]
+                         for c, i, cl, cv, r in campanhas.itertuples(index=False)],
+              "total_linhas": int(len(campanhas)), "titulo": "Campanhas"}
+    return kpis, graficos, tabela
+
+
+def _dashboard_atendimento(df):
+    df["data"] = _data(df["data"])
+    df = df.dropna(subset=["data"])
+    if df.empty:
+        raise ErroPlanilha("Nenhuma data válida encontrada na coluna Data.")
+    status = df["status"].map(_normalizar_texto)
+    resolvidos = status.isin(["resolvido", "concluido", "fechado", "finalizado",
+                              "atendido"])
+    if "tempo_resposta" in df.columns:
+        tempos = _numero(df["tempo_resposta"])
+        tempo_medio = round(float(tempos[tempos > 0].mean()), 2) if (tempos > 0).any() else 0
+    else:
+        tempo_medio = 0
+    if "satisfacao" in df.columns:
+        notas = _numero(df["satisfacao"])
+        nota_media = round(float(notas[notas > 0].mean()), 2) if (notas > 0).any() else 0
+    else:
+        nota_media = 0
+
+    kpis = [
+        _kpi("Atendimentos", int(len(df))),
+        _kpi("Resolvidos", int(resolvidos.sum())),
+        _kpi("Taxa de resolução",
+             round(float(resolvidos.mean()) * 100, 1), "percentual"),
+        _kpi("Tempo médio de resposta (h)", tempo_medio),
+    ]
+    if nota_media:
+        kpis.append(_kpi("Satisfação média", nota_media))
+
+    rotulos, valores = _por_mes(df["data"], pd.Series(1, index=df.index))
+    graficos = [_grafico("Atendimentos por mês", "linha", rotulos,
+                         [("Atendimentos", valores)])]
+    for campo, titulo, tipo in [("canal", "Atendimentos por canal", "rosca"),
+                                ("assunto", "Atendimentos por assunto", "barra"),
+                                ("atendente", "Atendimentos por atendente", "barra")]:
+        if campo in df.columns:
+            contagem = df[campo].fillna("Não informado").value_counts().head(8)
+            graficos.append(_grafico(titulo, tipo,
+                                     [str(i) for i in contagem.index],
+                                     [("Atendimentos",
+                                       [int(v) for v in contagem.values])]))
+
+    tabela = _tabela(df.sort_values("data", ascending=False),
+                     ["data", "cliente", "canal", "atendente", "assunto", "status"])
+    tabela["titulo"] = "Atendimentos recentes"
+    return kpis, graficos, tabela
+
+
 _CALCULADORES = {
     "vendas": _dashboard_vendas,
     "contabilidade": _dashboard_contabilidade,
     "advocacia": _dashboard_advocacia,
+    "financeiro": _dashboard_financeiro,
+    "estoque": _dashboard_estoque,
+    "rh": _dashboard_rh,
+    "marketing": _dashboard_marketing,
+    "atendimento": _dashboard_atendimento,
 }
 
 

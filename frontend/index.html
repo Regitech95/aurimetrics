@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Aurimetrics — Sua planilha virando relatório</title>
-  <meta name="description" content="Envie sua planilha e receba um dashboard completo em segundos: vendas, contabilidade ou advocacia.">
+  <meta name="description" content="Envie sua planilha e receba um dashboard completo em segundos: vendas, financeiro, estoque, RH, marketing, atendimento, contabilidade ou advocacia, com relatório em PDF para reunião.">
   <link rel="stylesheet" href="estilo.css">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" defer></script>
   <script src="script.js" defer></script>
@@ -53,6 +53,9 @@
       <div class="resultado-cabecalho">
         <h2 id="titulo-resultado">Dashboard</h2>
         <span id="resultado-info" class="resultado-info"></span>
+        <button id="btn-pdf" class="btn btn-secundario btn-pdf" type="button">
+          Baixar relatório em PDF
+        </button>
       </div>
       <div id="kpis" class="kpis"></div>
       <div id="graficos" class="graficos"></div>
