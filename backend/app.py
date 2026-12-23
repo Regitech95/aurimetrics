@@ -21,7 +21,7 @@ logging.basicConfig(level=logging.INFO,
 logger = logging.getLogger("aurimetrics")
 
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024  # 10 MB
+app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024  # 50 MB
 
 # Origens autorizadas a chamar a API, separadas por vírgula no .env.
 # Sem configuração, libera só o frontend local de desenvolvimento.
@@ -84,7 +84,7 @@ def relatorio_pdf():
 
 @app.errorhandler(413)
 def arquivo_grande(_erro):
-    return jsonify({"erro": "Arquivo maior que 10 MB. Reduza a planilha e tente de novo."}), 413
+    return jsonify({"erro": "Arquivo maior que 50 MB. Reduza a planilha e tente de novo."}), 413
 
 
 @app.errorhandler(404)

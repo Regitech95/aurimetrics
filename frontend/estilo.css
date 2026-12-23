@@ -46,7 +46,18 @@ body {
   box-shadow: 0 4px 14px rgba(77, 178, 255, 0.35);
 }
 .marca-nome strong { color: var(--dourado); }
-.topo-selo { color: var(--texto-suave); font-size: 0.9rem; }
+/* Indicador de status do servidor: só informa, não é botão. */
+.topo-selo {
+  display: inline-flex; align-items: center; gap: 8px;
+  color: var(--texto-suave); font-size: 0.9rem;
+  cursor: default; user-select: none;
+}
+.status-ponto {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: var(--texto-suave); flex: none;
+}
+.topo-selo.conectado .status-ponto { background: var(--sucesso); }
+.topo-selo.indisponivel .status-ponto { background: var(--erro); }
 
 /* Hero */
 .hero { text-align: center; padding: 52px 0 30px; }

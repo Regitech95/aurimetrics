@@ -61,6 +61,7 @@ aurimetrics/
 ├── tests/
 │   └── test_processamento.py
 ├── Dockerfile            # imagem do backend
+├── nginx/default.conf    # frontend + proxy /api para o backend
 ├── docker-compose.yml    # backend + frontend juntos
 ├── requirements.txt
 └── .env.example
@@ -87,8 +88,8 @@ servidor e, no futuro, processar planilhas em fila sem mudar a lógica.
 docker compose up --build
 ```
 
-- Portal: http://localhost:8080
-- API: http://localhost:5000/api/saude
+- Portal: http://127.0.0.1:8080 (também abre em http://localhost:8080)
+- API (via proxy do portal): http://127.0.0.1:8080/api/saude
 
 ### Sem Docker
 
@@ -108,8 +109,9 @@ Frontend (em outro terminal, na raiz do projeto):
 python -m http.server 8080 --directory frontend
 ```
 
-Abra http://localhost:8080. O endereço da API fica na constante `API_BASE`
-no topo de `frontend/script.js`.
+Abra http://127.0.0.1:8080 (ou http://localhost:8080). O frontend chama a API
+pelo mesmo endereço da página (proxy no Docker) e, sem Docker, pelo mesmo
+host na porta 5000 — nenhum endereço fixo precisa ser editado.
 
 ### Testes
 
@@ -120,7 +122,7 @@ python -m pytest tests/ -v
 
 ## Segurança
 
-- Upload limitado a 10 MB, com validação de extensão e nome de arquivo
+- Upload limitado a 50 MB, com validação de extensão e nome de arquivo
   sanitizado (`secure_filename`)
 - A planilha é processada em memória e **não fica gravada** no servidor
 - Erros internos não são expostos ao cliente; o detalhe vai só para o log

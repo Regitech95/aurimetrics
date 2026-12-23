@@ -1,5 +1,61 @@
-// Endereço da API. Em produção, troque pelo domínio do backend.
-const API_BASE = "http://localhost:5000";
+// A API é chamada pelo mesmo endereço que serviu a página: no Docker, o
+// nginx do frontend faz proxy de /api para o backend. Assim funciona em
+// 127.0.0.1, localhost ou qualquer domínio, sem endereço fixo no código.
+// Sem Docker (frontend servido à parte), cai para o mesmo host na porta 5000.
+const API_BASE = "";
+const API_RESERVA = window.location.hostname
+  ? `${window.location.protocol}//${window.location.hostname}:5000`
+  : "";
+const LIMITE_MB = 50;
+
+class ErroTempoEsgotado extends Error {}
+
+async function buscarComTimeout(endereco, opcoes, limiteMs) {
+  const controlador = new AbortController();
+  const relogio = setTimeout(() => controlador.abort(), limiteMs);
+  try {
+    return await fetch(endereco, { ...opcoes, signal: controlador.signal });
+  } catch (erro) {
+    if (erro.name === "AbortError") throw new ErroTempoEsgotado();
+    throw erro;
+  } finally {
+    clearTimeout(relogio);
+  }
+}
+
+// Chama a API com tempo limite: nunca fica carregando para sempre.
+// Se o caminho relativo não responder (frontend sem proxy), tenta o
+// mesmo host na porta 5000 antes de desistir.
+async function chamarApi(caminho, opcoes = {}, limiteMs = 60000) {
+  try {
+    const resposta = await buscarComTimeout(API_BASE + caminho, opcoes, limiteMs);
+    if (![404, 502, 503, 504].includes(resposta.status) || !API_RESERVA) {
+      return resposta;
+    }
+  } catch (erro) {
+    if (erro instanceof ErroTempoEsgotado || !API_RESERVA) throw erro;
+  }
+  return buscarComTimeout(API_RESERVA + caminho, opcoes, limiteMs);
+}
+
+function mensagemFalhaServidor(erro, acao) {
+  if (erro instanceof ErroTempoEsgotado) {
+    return `O servidor demorou demais para ${acao}. Confira se ele continua ` +
+           "rodando e tente de novo; se a planilha for muito grande, " +
+           "tente uma menor para testar.";
+  }
+  return `Não consegui falar com o servidor para ${acao}. ` +
+         "Confira se o Aurimetrics continua rodando e tente de novo.";
+}
+
+function marcarStatusServidor(conectado) {
+  const selo = el("status-servidor");
+  if (!selo) return;
+  selo.classList.toggle("conectado", conectado);
+  selo.classList.toggle("indisponivel", !conectado);
+  selo.lastChild.textContent = conectado
+    ? "Servidor conectado" : "Servidor indisponível";
+}
 
 const CORES = ["#f2b63c", "#4db2ff", "#5fd68b", "#ff8a5c",
                "#b18cff", "#ff7a9c", "#4dd8d0", "#d8e04d"];
@@ -35,13 +91,14 @@ function formatarValor(valor, formato) {
 
 async function carregarModelos() {
   try {
-    const resposta = await fetch(`${API_BASE}/api/modelos`);
+    const resposta = await chamarApi("/api/modelos", {}, 15000);
     if (!resposta.ok) throw new Error();
     modelosDisponiveis = (await resposta.json()).modelos;
-  } catch {
-    mostrarMensagem(
-      "Não consegui falar com o servidor. Confira se o backend está rodando e recarregue a página.",
-      "erro");
+    marcarStatusServidor(true);
+  } catch (erro) {
+    marcarStatusServidor(false);
+    mostrarMensagem(mensagemFalhaServidor(erro, "carregar os modelos") +
+                    " Recarregue a página depois de conferir.", "erro");
     return;
   }
   desenharModelos();
@@ -80,6 +137,15 @@ function desenharModelos() {
 // ---------- Envio do arquivo ----------
 
 function selecionarArquivo(arquivo) {
+  if (arquivo && arquivo.size > LIMITE_MB * 1024 * 1024) {
+    arquivoSelecionado = null;
+    el("nome-arquivo").textContent = "";
+    el("btn-gerar").disabled = true;
+    mostrarMensagem(
+      `Arquivo maior que ${LIMITE_MB} MB. Reduza a planilha e tente de novo.`,
+      "erro");
+    return;
+  }
   arquivoSelecionado = arquivo;
   el("nome-arquivo").textContent = arquivo ? `Arquivo: ${arquivo.name}` : "";
   el("btn-gerar").disabled = !arquivo;
@@ -130,10 +196,10 @@ async function gerarDashboard() {
   formulario.append("modelo", modeloSelecionado);
 
   try {
-    const resposta = await fetch(`${API_BASE}/api/processar`, {
+    const resposta = await chamarApi("/api/processar", {
       method: "POST",
       body: formulario,
-    });
+    }, 120000);
     const dados = await resposta.json().catch(() => ({}));
     if (!resposta.ok) {
       mostrarMensagem(dados.erro || "Não foi possível processar a planilha.", "erro");
@@ -141,10 +207,9 @@ async function gerarDashboard() {
     }
     mostrarMensagem("Dashboard gerado com sucesso.", "sucesso");
     desenharDashboard(dados);
-  } catch {
-    mostrarMensagem(
-      "Não consegui falar com o servidor. Confira se o backend está rodando.",
-      "erro");
+  } catch (erro) {
+    marcarStatusServidor(false);
+    mostrarMensagem(mensagemFalhaServidor(erro, "gerar o dashboard"), "erro");
   } finally {
     botao.disabled = false;
   }
@@ -236,11 +301,11 @@ async function baixarPdf() {
   botao.disabled = true;
   botao.textContent = "Gerando PDF...";
   try {
-    const resposta = await fetch(`${API_BASE}/api/relatorio-pdf`, {
+    const resposta = await chamarApi("/api/relatorio-pdf", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(ultimoResultado),
-    });
+    }, 60000);
     if (!resposta.ok) {
       const dados = await resposta.json().catch(() => ({}));
       mostrarMensagem(dados.erro || "Não foi possível gerar o PDF.", "erro");
@@ -254,9 +319,9 @@ async function baixarPdf() {
     link.click();
     URL.revokeObjectURL(endereco);
     mostrarMensagem("Relatório em PDF baixado.", "sucesso");
-  } catch {
-    mostrarMensagem(
-      "Não consegui falar com o servidor para gerar o PDF.", "erro");
+  } catch (erro) {
+    marcarStatusServidor(false);
+    mostrarMensagem(mensagemFalhaServidor(erro, "gerar o PDF"), "erro");
   } finally {
     botao.disabled = false;
     botao.textContent = "Baixar relatório em PDF";

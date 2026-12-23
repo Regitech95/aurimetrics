@@ -16,7 +16,7 @@
         <span class="marca-simbolo" aria-hidden="true">A</span>
         <span class="marca-nome">Auri<strong>metrics</strong></span>
       </div>
-      <span class="topo-selo">Relatórios automáticos</span>
+      <span class="topo-selo" id="status-servidor" role="status" aria-live="polite"><span class="status-ponto" aria-hidden="true"></span>Verificando servidor…</span>
     </div>
   </header>
 
@@ -36,7 +36,7 @@
       <div id="area-envio" class="area-envio" tabindex="0" role="button"
            aria-label="Enviar planilha: clique ou arraste o arquivo aqui">
         <p class="area-envio-titulo">Arraste a planilha aqui ou clique para escolher</p>
-        <p class="area-envio-ajuda">Excel (.xlsx) ou CSV, até 10 MB</p>
+        <p class="area-envio-ajuda">Excel (.xlsx) ou CSV, até 50 MB</p>
         <p id="nome-arquivo" class="nome-arquivo"></p>
       </div>
       <input type="file" id="arquivo" accept=".xlsx,.xls,.csv" hidden>
