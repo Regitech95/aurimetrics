@@ -117,12 +117,12 @@ Um sistema só, organizado em pacotes — não são sistemas separados.
 Cada empresa tem um plano e alcança (na tela e na API) somente os
 módulos e modelos dele:
 
-| Plano | Para quem | Modelos de relatório | Módulos especializados |
-| --- | --- | --- | --- |
-| **Aurimetrics Contabilidade** | Escritório contábil/financeiro que atende várias empresas | Contabilidade, Financeiro, Recursos humanos | Contabilidade terceirizada (carteira, obrigações, fechamento, honorários, tarefas) |
-| **Aurimetrics Lojas** | Comércio e lojas, com ou sem filiais | Vendas, Estoque, Marketing, Financeiro | Comparar filiais/unidades, Painel para TV |
-| **Aurimetrics Serviços** | Prestadores de serviço | Atendimento, Advocacia, Financeiro, Recursos humanos, Marketing | Comparar filiais/unidades |
-| **Aurimetrics Completo** | Empresa que faz de tudo um pouco | Todos os 8 modelos | Todos os módulos |
+| Plano | Preço | Para quem | Modelos de relatório | Módulos especializados |
+| --- | --- | --- | --- | --- |
+| **Aurimetrics Contabilidade** | R$ 99/mês | Escritório contábil/financeiro que atende várias empresas | Contabilidade, Financeiro, Recursos humanos | Contabilidade terceirizada (carteira, obrigações, fechamento, honorários, tarefas) |
+| **Aurimetrics Lojas** | R$ 49/mês | Comércio e lojas, com ou sem filiais | Vendas, Estoque, Marketing, Financeiro | Comparar filiais/unidades, Painel para TV |
+| **Aurimetrics Serviços** | R$ 49/mês | Prestadores de serviço | Atendimento, Advocacia, Financeiro, Recursos humanos, Marketing | Comparar filiais/unidades |
+| **Aurimetrics Completo** | R$ 149/mês | Empresa que faz de tudo um pouco | Todos os 8 modelos | Todos os módulos |
 
 Módulos-base em **todos** os planos: dashboard de planilhas,
 histórico, alertas automáticos, exportações (PDF/Excel/slides),
@@ -135,9 +135,8 @@ Regras:
 - A empresa escolhe o plano no cadastro; sem escolha (e empresas
   criadas antes dos planos) começam no **Completo**.
 - O **dono** troca de plano na tela "Plano da empresa" (rota
-  `PUT /api/plano`), sem cobrança por enquanto — assinatura é etapa
-  de lançamento. Membro e leitor não trocam. A troca vale na hora e
-  fica registrada na auditoria.
+  `PUT /api/plano`). Membro e leitor não trocam. A troca vale na hora
+  e fica registrada na auditoria.
 - Módulo ou modelo fora do plano responde **403** com explicação
   clara (`codigo: "fora_do_plano"`, plano atual e planos que incluem
   o recurso), sem entregar dado nenhum. Na tela, a seção do módulo
@@ -149,6 +148,53 @@ Regras:
   estiver escondido.
 - O isolamento entre empresas continua valendo dentro de cada plano:
   dado de outra empresa responde 404, como se não existisse.
+
+## Assinatura, página de vendas e desktop
+
+Estrutura de lançamento pronta **sem custo e sem cobrança ligada**:
+nada é cobrado enquanto não houver plataforma de pagamento
+escolhida (e CNPJ para receber no nome da empresa).
+
+- **Teste grátis de 7 dias** para conta nova, sem cartão. Cliente de
+  site da Skyauri entra com o **primeiro mês grátis** (30 dias;
+  cross-selling) — marcação `cliente_site` no cadastro, com código
+  opcional em `CODIGO_CLIENTE_SITE`.
+- **Status por empresa** (`GET /api/assinatura`): `teste`, `ativa`
+  ou `pausada`, com preço do plano, dias restantes e vencimento.
+  Teste ou período vencidos pausam sozinhos na leitura.
+- **Pausada = somente leitura**: a empresa continua entrando e
+  consultando tudo o que já gerou (nada é apagado); gerar, importar,
+  exportar e alterar respondem **402** (`codigo:
+  "assinatura_pausada"`). Entrar, sair, recuperar senha, trocar de
+  plano e assinar continuam funcionando.
+- **Desktop é adicional pago e opcional**: o uso pelo navegador já
+  está incluso em todos os planos. Quem prefere os dados no próprio
+  PC paga implantação de **R$ 297** (taxa única) + **R$ 29/mês**
+  sobre o plano — valores de referência, ajustáveis por
+  `DESKTOP_IMPLANTACAO`/`DESKTOP_ADICIONAL_MENSAL`. Ver
+  [desktop/README.md](desktop/README.md).
+- **Checkout desacoplado** (`POST /api/assinatura/checkout`, só o
+  dono): sem `PAGAMENTO_PROVEDOR`, responde **503** claro
+  (`codigo: "pagamento_nao_ligado"`) — nenhum link falso é entregue.
+  Para ligar a cobrança, implemente o provedor em
+  `backend/assinaturas.py` (passo a passo no topo do arquivo) e
+  aponte o aviso da plataforma para `POST /api/pagamentos/webhook`
+  (assinado com HMAC-SHA256 e `PAGAMENTO_WEBHOOK_SEGREDO`; evento
+  repetido é ignorado; pagamento aprovado ativa por 30 dias, falha
+  ou cancelamento pausam sem apagar dados).
+- **Página de vendas** estática em `frontend/vendas/` (servida em
+  `/vendas/` no Docker): planos com preços, 7 dias grátis, primeiro
+  mês grátis para cliente de site, desktop opcional e dúvidas. O
+  botão de cada plano leva ao cadastro já com o plano escolhido
+  (`?plano=lojas` etc.); o endereço de checkout entra em
+  `URL_PAGAMENTO` (`frontend/vendas/vendas.js`) quando a cobrança
+  for ligada.
+- **Documento para o cliente** que acha o navegador inseguro:
+  [docs/seguranca-para-clientes.md](docs/seguranca-para-clientes.md)
+  — criptografia, login, isolamento entre empresas, backup e a
+  opção desktop/local, em linguagem simples e sem promessa absoluta.
+- Empresas criadas antes das assinaturas entram como ativas sem
+  vencimento (já usavam o sistema antes da cobrança existir).
 
 ## Arquitetura
 
@@ -164,7 +210,8 @@ aurimetrics/
 │   ├── decisoes.py       # saúde 0-10, simulador "e se", qualidade da planilha
 │   ├── modelos_prontos.py # planilhas-modelo .xlsx por área para baixar
 │   ├── contabilidade.py  # regras da contabilidade terceirizada
-│   ├── planos.py         # planos/pacotes: módulos e modelos por plano
+│   ├── planos.py         # planos/pacotes e preços: módulos/modelos por plano
+│   ├── assinaturas.py    # assinatura: teste, pausa suave e pagamento desacoplado
 │   ├── relatorio.py      # geração do relatório em PDF para reunião
 │   ├── exportacao.py     # exportação em Excel (.xlsx) e slides (.pptx)
 │   ├── email_envio.py    # envio de e-mail desacoplado (SMTP por ambiente)
@@ -173,14 +220,22 @@ aurimetrics/
 ├── frontend/
 │   ├── index.html        # página do portal
 │   ├── estilo.css        # identidade visual
-│   └── script.js         # upload, chamada à API e gráficos (Chart.js)
+│   ├── script.js         # upload, chamada à API e gráficos (Chart.js)
+│   └── vendas/           # página de vendas estática (planos e preços)
+├── desktop/
+│   ├── aurimetrics_desktop.py  # modo local no PC da empresa (127.0.0.1)
+│   ├── aurimetrics.spec        # empacotamento PyInstaller (sem assinatura)
+│   └── README.md               # o que está pronto e o que falta
+├── docs/
+│   └── seguranca-para-clientes.md  # resposta simples sobre segurança
 ├── tests/
 │   ├── test_processamento.py
 │   ├── test_contas_historico_alertas.py
 │   ├── test_equipe_recuperacao_exportacao_agendamento.py
 │   ├── test_metas_unidades_google_auditoria_analises.py
 │   ├── test_saude_simulador_contabilidade.py
-│   └── test_planos.py
+│   ├── test_planos.py
+│   └── test_assinatura_lancamento.py
 ├── Dockerfile            # imagem do backend
 ├── nginx/default.conf    # frontend + proxy /api para o backend
 ├── docker-compose.yml    # backend + frontend juntos
@@ -199,7 +254,10 @@ servidor e, no futuro, processar planilhas em fila sem mudar a lógica.
 | `/api/saude` | GET | Verificação de saúde do serviço |
 | `/api/modelos` | GET | Lista os modelos e as colunas esperadas (com login, só os do plano da empresa) |
 | `/api/planos` | GET | Catálogo de planos/módulos e, com login, o plano atual da empresa |
-| `/api/plano` | PUT | Dono troca o plano da empresa (sem cobrança por enquanto) |
+| `/api/plano` | PUT | Dono troca o plano da empresa |
+| `/api/assinatura` | GET | Status da assinatura: teste/ativa/pausada, preço, desktop e total mensal |
+| `/api/assinatura/checkout` | POST | Dono começa a assinatura paga (503 claro enquanto a cobrança não estiver ligada) |
+| `/api/pagamentos/webhook` | POST | Aviso assinado da plataforma de pagamento (aprovado/falhou/cancelou) |
 | `/api/cadastro` | POST | Cria a empresa e o primeiro usuário e abre a sessão |
 | `/api/login` | POST | Entra com e-mail e senha |
 | `/api/sair` | POST | Encerra a sessão |
@@ -422,11 +480,24 @@ guardado cifrado no banco.
 
 ### Etapa de lançamento (quando for vender)
 
-- [ ] Assinatura mensal dos planos (Contabilidade, Lojas, Serviços,
-      Completo), com pagamento recorrente e teste grátis — nada é
-      cobrado antes disso; hoje o dono troca de plano livremente
-- [ ] Página de vendas do Aurimetrics, com teste grátis
+- [x] Estrutura de assinatura sem custo: preços aprovados (Lojas e
+      Serviços R$ 49, Contabilidade R$ 99, Completo R$ 149), teste
+      grátis de 7 dias, primeiro mês grátis para cliente de site,
+      status teste/ativa/pausada com pausa suave em somente leitura
+      e pagamento desacoplado/documentado
+- [x] Página de vendas do Aurimetrics, com teste grátis e desktop
+      como adicional pago opcional (implantação R$ 297 + R$ 29/mês;
+      navegador incluso no plano)
+- [x] Opção desktop/local no PC da empresa (lançador + empacotamento
+      documentado) e documento de segurança para o cliente
+- [ ] Ligar a cobrança de verdade: escolher a plataforma de
+      pagamento, CNPJ para receber no nome da empresa e implementar
+      o provedor em `backend/assinaturas.py` — nada é cobrado antes
+      disso
+- [ ] Hospedagem do portal na internet com domínio e HTTPS
 - [ ] Termos de uso e política de privacidade (LGPD)
+- [ ] Instalador desktop assinado digitalmente (certificado pago,
+      quando houver receita)
 
 ## Licença
 

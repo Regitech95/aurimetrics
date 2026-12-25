@@ -1,0 +1,2 @@
+# Só para gerar o programa desktop (não é preciso para rodar o portal).
+pyinstaller==6.11.1

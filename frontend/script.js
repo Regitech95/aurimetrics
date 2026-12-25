@@ -658,6 +658,31 @@ function aplicarPlano(plano) {
   }
 }
 
+function mostrarAssinatura(assinatura) {
+  const caixa = el("assinatura-atual");
+  if (!caixa || !assinatura) return;
+  const preco = `R$ ${assinatura.preco_mensal}/mês`;
+  if (assinatura.status === "teste") {
+    caixa.textContent =
+      `Teste grátis: faltam ${assinatura.dias_restantes} dia(s). ` +
+      `Depois, o plano custa ${preco}. Nada é cobrado sem você assinar.`;
+  } else if (assinatura.status === "ativa") {
+    caixa.textContent = assinatura.dias_restantes > 0
+      ? `Assinatura ativa (${preco}), renovação em ` +
+        `${assinatura.dias_restantes} dia(s).`
+      : `Assinatura ativa (${preco}).`;
+  } else {
+    caixa.textContent =
+      "Assinatura pausada: você continua consultando tudo o que já " +
+      `foi gerado. Para voltar a gerar relatórios, assine por ${preco}.`;
+  }
+  if (assinatura.desktop && assinatura.desktop.ativo) {
+    caixa.textContent +=
+      ` Desktop ativo: +R$ ${assinatura.desktop.adicional_mensal}/mês` +
+      ` (total R$ ${assinatura.preco_total_mensal}/mês).`;
+  }
+}
+
 function mostrarAreaEmpresa(dados) {
   tokenCsrf = dados.csrf || tokenCsrf;
   meuPapel = dados.usuario.papel || "dono";
@@ -671,6 +696,7 @@ function mostrarAreaEmpresa(dados) {
   // Leitor só consulta: o painel de envio some para ele.
   el("painel-envio").hidden = meuPapel === "leitor";
   aplicarPlano(dados.empresa.plano);
+  mostrarAssinatura(dados.empresa.assinatura);
   carregarModelos();
   carregarHistorico();
   carregarAlertas();
@@ -704,9 +730,12 @@ async function carregarPlanos() {
       cartao.className = "modelo" + (atual ? " selecionado" : "");
       const modelos = plano.modelos.map((m) => m.nome).join(", ");
       const modulos = plano.modulos.map((m) => m.nome).join(" · ");
-      cartao.innerHTML = `<h3></h3><p class="plano-descricao"></p>
+      cartao.innerHTML = `<h3></h3><p class="plano-preco"></p>
+        <p class="plano-descricao"></p>
         <p><strong>Modelos:</strong> <span class="plano-modelos"></span></p>
         <p><strong>Módulos:</strong> <span class="plano-modulos"></span></p>`;
+      cartao.querySelector(".plano-preco").textContent =
+        `R$ ${plano.preco_mensal}/mês · ${plano.teste_gratis_dias} dias grátis`;
       cartao.querySelector("h3").textContent = plano.nome;
       cartao.querySelector(".plano-descricao").textContent = plano.descricao;
       cartao.querySelector(".plano-modelos").textContent = modelos;
@@ -721,6 +750,14 @@ async function carregarPlanos() {
       }
       botao.addEventListener("click", () => trocarPlano(plano.id));
       cartao.appendChild(botao);
+      if (atual && meuPapel === "dono") {
+        const assinar = document.createElement("button");
+        assinar.type = "button";
+        assinar.className = "btn btn-principal";
+        assinar.textContent = "Assinar este plano";
+        assinar.addEventListener("click", () => assinarPlano(plano.id));
+        cartao.appendChild(assinar);
+      }
       caixa.appendChild(cartao);
     }
     if (meuPapel !== "dono") {
@@ -728,6 +765,29 @@ async function carregarPlanos() {
     }
   } catch (erro) {
     mensagemPlano(mensagemFalhaServidor(erro, "carregar os planos"),
+                  "erro");
+  }
+}
+
+async function assinarPlano(planoId) {
+  mensagemPlano("Preparando a assinatura...", "carregando");
+  try {
+    const resposta = await chamarApi("/api/assinatura/checkout", {
+      method: "POST",
+      headers: cabecalhosCsrf({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ plano: planoId }),
+    }, 20000);
+    const dados = await resposta.json().catch(() => ({}));
+    if (resposta.ok && dados.url_pagamento) {
+      window.location.href = dados.url_pagamento;
+      return;
+    }
+    // Cobrança ainda não ligada: mensagem clara, sem link falso.
+    mensagemPlano(dados.erro || "Não consegui iniciar a assinatura.",
+                  resposta.status === 503 ? "" : "erro");
+    if (dados.assinatura) mostrarAssinatura(dados.assinatura);
+  } catch (erro) {
+    mensagemPlano(mensagemFalhaServidor(erro, "iniciar a assinatura"),
                   "erro");
   }
 }
@@ -746,6 +806,7 @@ async function trocarPlano(planoId) {
       return;
     }
     aplicarPlano(dados.plano);
+    mostrarAssinatura(dados.assinatura);
     mensagemPlano(`Plano alterado para ${dados.plano.nome}. ` +
                   "Nada do que já foi gerado foi apagado.", "sucesso");
     carregarModelos();
@@ -849,6 +910,11 @@ configurarEnvio();
 configurarAcesso();
 configurarEquipeAgendamento();
 configurarMetasUnidadesTv();
+const planoDaUrl = new URLSearchParams(window.location.search).get("plano");
+if (["contabilidade", "lojas", "servicos", "completo"].includes(planoDaUrl)) {
+  el("acesso-plano").value = planoDaUrl;
+  trocarModoAcesso("criar");
+}
 verificarSessao();
 
 // ---------- Equipe, agendamento, recuperação e exportações ----------

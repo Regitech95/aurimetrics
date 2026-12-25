@@ -261,6 +261,33 @@ def inicializar():
             );
             CREATE INDEX IF NOT EXISTS idx_tarefas_empresa
                 ON tarefas_contabeis (empresa_id, status, prazo);
+            -- Assinatura mensal da empresa: teste grátis, ativa ou
+            -- pausada. Pausada não apaga nada — o acesso fica só de
+            -- leitura até regularizar (ver assinaturas.py).
+            CREATE TABLE IF NOT EXISTS assinaturas (
+                empresa_id INTEGER PRIMARY KEY REFERENCES empresas(id),
+                plano TEXT NOT NULL DEFAULT 'completo',
+                status TEXT NOT NULL DEFAULT 'teste',
+                origem TEXT NOT NULL DEFAULT 'cadastro',
+                teste_fim_em TEXT,
+                periodo_fim_em TEXT,
+                provedor TEXT NOT NULL DEFAULT '',
+                provedor_assinatura_id TEXT NOT NULL DEFAULT '',
+                desktop INTEGER NOT NULL DEFAULT 0,
+                criado_em TEXT NOT NULL,
+                atualizado_em TEXT NOT NULL
+            );
+            -- Eventos do provedor de pagamento já processados: o
+            -- mesmo aviso (webhook) nunca é aplicado duas vezes.
+            CREATE TABLE IF NOT EXISTS assinatura_eventos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                provedor TEXT NOT NULL,
+                provedor_evento_id TEXT NOT NULL,
+                empresa_id INTEGER REFERENCES empresas(id),
+                tipo TEXT NOT NULL,
+                processado_em TEXT NOT NULL,
+                UNIQUE (provedor, provedor_evento_id)
+            );
             """
         )
         # Bancos criados antes dos papéis: acrescenta as colunas que
@@ -290,20 +317,49 @@ def inicializar():
             conexao.execute(
                 "ALTER TABLE empresas ADD COLUMN plano TEXT NOT NULL"
                 " DEFAULT 'completo'")
+        # Empresas criadas antes das assinaturas: entram como ativas
+        # sem vencimento (já usavam o sistema antes da cobrança
+        # existir). Contas novas nascem em teste grátis.
+        colunas_assinatura = {linha[1] for linha in
+                              conexao.execute(
+                                  "PRAGMA table_info(assinaturas)")}
+        if "desktop" not in colunas_assinatura:
+            conexao.execute(
+                "ALTER TABLE assinaturas ADD COLUMN desktop"
+                " INTEGER NOT NULL DEFAULT 0")
+        conexao.execute(
+            "INSERT OR IGNORE INTO assinaturas"
+            " (empresa_id, plano, status, origem, criado_em,"
+            "  atualizado_em)"
+            " SELECT id, plano, 'ativa', 'anterior_assinatura',"
+            "        criada_em, criada_em FROM empresas")
 
 
 # ---------- Empresas e usuários ----------
 
 def criar_empresa_e_usuario(nome_empresa, nome_usuario, email, senha_hash,
-                            plano="completo"):
-    """Cria a empresa e o primeiro usuário dela, numa transação só."""
-    agora = _iso(_agora())
+                            plano="completo", dias_gratis=7,
+                            origem="cadastro"):
+    """Cria a empresa e o primeiro usuário dela, numa transação só.
+
+    A empresa nasce em teste grátis (dias_gratis); cliente de site da
+    Skyauri entra com o primeiro mês grátis (origem própria).
+    """
+    momento = _agora()
+    agora = _iso(momento)
     with conectar() as conexao:
         cursor = conexao.execute(
             "INSERT INTO empresas (nome, plano, criada_em) VALUES (?, ?, ?)",
             (nome_empresa, plano, agora),
         )
         empresa_id = cursor.lastrowid
+        conexao.execute(
+            "INSERT INTO assinaturas (empresa_id, plano, status, origem,"
+            " teste_fim_em, criado_em, atualizado_em)"
+            " VALUES (?, ?, 'teste', ?, ?, ?, ?)",
+            (empresa_id, plano, origem,
+             _iso(momento + timedelta(days=dias_gratis)), agora, agora),
+        )
         cursor = conexao.execute(
             "INSERT INTO usuarios (empresa_id, nome, email, senha_hash,"
             " papel, ativo, criado_em) VALUES (?, ?, ?, ?, 'dono', 1, ?)",
@@ -328,7 +384,64 @@ def definir_plano_empresa(empresa_id, plano):
         cursor = conexao.execute(
             "UPDATE empresas SET plano = ? WHERE id = ?",
             (plano, empresa_id))
+        conexao.execute(
+            "UPDATE assinaturas SET plano = ?, atualizado_em = ?"
+            " WHERE empresa_id = ?",
+            (plano, _iso(_agora()), empresa_id))
         return cursor.rowcount > 0
+
+
+# ---------- Assinatura mensal ----------
+
+def obter_assinatura(empresa_id):
+    with conectar() as conexao:
+        linha = conexao.execute(
+            "SELECT empresa_id, plano, status, origem, teste_fim_em,"
+            "       periodo_fim_em, provedor, provedor_assinatura_id,"
+            "       desktop, criado_em, atualizado_em"
+            " FROM assinaturas WHERE empresa_id = ?",
+            (empresa_id,)).fetchone()
+    return dict(linha) if linha else None
+
+
+def atualizar_assinatura(empresa_id, **campos):
+    """Atualiza só os campos conhecidos da assinatura da empresa."""
+    permitidos = {"plano", "status", "origem", "teste_fim_em",
+                  "periodo_fim_em", "provedor",
+                  "provedor_assinatura_id", "desktop"}
+    mudancas = {c: v for c, v in campos.items() if c in permitidos}
+    if not mudancas:
+        return False
+    atribuicoes = ", ".join(f"{campo} = ?" for campo in mudancas)
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            f"UPDATE assinaturas SET {atribuicoes}, atualizado_em = ?"
+            " WHERE empresa_id = ?",
+            (*mudancas.values(), _iso(_agora()), empresa_id))
+        return cursor.rowcount > 0
+
+
+def registrar_evento_assinatura(provedor, evento_id, empresa_id, tipo):
+    """True se o evento é novo; False se já tinha sido processado
+    (aviso repetido do provedor não aplica o efeito duas vezes)."""
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "INSERT OR IGNORE INTO assinatura_eventos"
+            " (provedor, provedor_evento_id, empresa_id, tipo,"
+            "  processado_em) VALUES (?, ?, ?, ?, ?)",
+            (provedor, evento_id, empresa_id, tipo, _iso(_agora())))
+        return cursor.rowcount > 0
+
+
+def buscar_empresa_por_assinatura_provedor(provedor, assinatura_id):
+    if not assinatura_id:
+        return None
+    with conectar() as conexao:
+        linha = conexao.execute(
+            "SELECT empresa_id FROM assinaturas"
+            " WHERE provedor = ? AND provedor_assinatura_id = ?",
+            (provedor, assinatura_id)).fetchone()
+    return linha["empresa_id"] if linha else None
 
 
 def buscar_usuario_por_email(email, somente_ativos=True):

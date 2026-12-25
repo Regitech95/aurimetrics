@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Aurimetrics — Sua planilha virando relatório</title>
+  <meta name="description" content="Envie sua planilha e receba dashboard, alertas e relatório em PDF, Excel e slides. Planos para lojas, serviços e contabilidade, com 7 dias grátis.">
+  <link rel="stylesheet" href="vendas.css">
+  <script src="vendas.js" defer></script>
+</head>
+<body>
+  <header class="topo">
+    <div class="container topo-conteudo">
+      <span class="marca">
+        <span class="marca-simbolo" aria-hidden="true">A</span>
+        <span class="marca-nome">Auri<strong>metrics</strong></span>
+      </span>
+      <a class="btn btn-secundario" href="../">Entrar</a>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <h1>Sua planilha virando relatório em segundos</h1>
+      <p>Envie a planilha da sua empresa e receba indicadores, gráficos,
+         alertas e análises prontos — sem montar gráfico na mão e sem
+         fórmula quebrada. Relatório em PDF, Excel e slides para reunião.</p>
+      <p class="hero-selo">7 dias grátis · sem cartão para testar ·
+         cancele quando quiser</p>
+      <a class="btn btn-principal" href="#planos">Ver planos e testar grátis</a>
+    </section>
+
+    <section class="grade" aria-label="O que o Aurimetrics faz">
+      <article class="cartao">
+        <h2>Dashboard na hora</h2>
+        <p>Vendas, estoque, financeiro, atendimento, marketing, RH,
+           contabilidade e advocacia: a área da sua empresa com os
+           números que importam.</p>
+      </article>
+      <article class="cartao">
+        <h2>Alertas antes do problema</h2>
+        <p>Estoque zerado, conta vencendo, prazo chegando, despesa que
+           cresceu: o sistema avisa antes de virar prejuízo.</p>
+      </article>
+      <article class="cartao">
+        <h2>Decisão com número real</h2>
+        <p>Produto mais lucrativo, cliente que atrasa, cliente que
+           sumiu, meta x realizado e saúde financeira em nota de 0 a 10.</p>
+      </article>
+      <article class="cartao">
+        <h2>Equipe com segurança</h2>
+        <p>Cada empresa no seu espaço, funcionários com papéis (dono,
+           membro, leitor) e registro de quem fez o quê.</p>
+      </article>
+    </section>
+
+    <section id="planos" aria-labelledby="titulo-planos">
+      <h2 class="titulo-secao" id="titulo-planos">Planos</h2>
+      <p class="secao-ajuda">Todos os planos têm dashboard, histórico,
+         alertas, exportações, equipe com papéis, auditoria, meta x
+         realizado, relatório agendado por e-mail, importação do
+         Google Sheets e planilhas-modelo prontas. Trocar de plano não
+         apaga nada do que já foi gerado.</p>
+      <div class="grade planos">
+        <article class="cartao plano">
+          <h3>Aurimetrics Lojas</h3>
+          <p class="preco">R$ 49<span>/mês</span></p>
+          <p>Para comércio e lojas, com ou sem filiais.</p>
+          <ul>
+            <li>Vendas, estoque, marketing e financeiro</li>
+            <li>Comparar filiais/unidades</li>
+            <li>Painel para TV da loja</li>
+          </ul>
+          <button class="btn btn-principal btn-assinar" type="button"
+                  data-plano="lojas">Começar 7 dias grátis</button>
+        </article>
+        <article class="cartao plano">
+          <h3>Aurimetrics Serviços</h3>
+          <p class="preco">R$ 49<span>/mês</span></p>
+          <p>Para prestadores de serviço e escritórios.</p>
+          <ul>
+            <li>Atendimento, advocacia, financeiro, RH e marketing</li>
+            <li>Comparar unidades</li>
+            <li>Prazos e vencimentos da semana</li>
+          </ul>
+          <button class="btn btn-principal btn-assinar" type="button"
+                  data-plano="servicos">Começar 7 dias grátis</button>
+        </article>
+        <article class="cartao plano destaque">
+          <p class="plano-selo">Para escritórios contábeis</p>
+          <h3>Aurimetrics Contabilidade</h3>
+          <p class="preco">R$ 99<span>/mês</span></p>
+          <p>Para escritório de contabilidade que atende várias empresas.</p>
+          <ul>
+            <li>Contabilidade, financeiro e RH</li>
+            <li>Carteira de clientes: documentos, obrigações e fechamento</li>
+            <li>Honorários, tarefas da equipe e PDF mensal para o cliente</li>
+          </ul>
+          <button class="btn btn-principal btn-assinar" type="button"
+                  data-plano="contabilidade">Começar 7 dias grátis</button>
+        </article>
+        <article class="cartao plano">
+          <h3>Aurimetrics Completo</h3>
+          <p class="preco">R$ 149<span>/mês</span></p>
+          <p>Todos os módulos e modelos, para quem faz de tudo um pouco.</p>
+          <ul>
+            <li>Os 8 modelos de relatório</li>
+            <li>Contabilidade terceirizada, filiais e painel TV</li>
+            <li>Tudo dos outros planos junto</li>
+          </ul>
+          <button class="btn btn-principal btn-assinar" type="button"
+                  data-plano="completo">Começar 7 dias grátis</button>
+        </article>
+      </div>
+      <p class="secao-ajuda"><strong>Já é cliente de site da Skyauri?</strong>
+         Você entra com o <strong>primeiro mês grátis</strong> no plano do
+         seu nicho. Fale com a gente para ativar.</p>
+      <p class="mensagem" id="mensagem-assinatura" role="status"
+         aria-live="polite"></p>
+    </section>
+
+    <section class="grade" aria-label="Segurança e formas de usar">
+      <article class="cartao">
+        <h2>Seguro no navegador</h2>
+        <p>Conexão criptografada, senha protegida, cada empresa isolada
+           da outra e a planilha processada sem ficar gravada no
+           servidor. Você consulta de qualquer lugar, sem instalar nada.</p>
+      </article>
+      <article class="cartao">
+        <h2>Prefere no seu computador?</h2>
+        <p>O uso pelo navegador já está incluso em todos os planos.
+           Para quem prefere os dados no próprio PC, o
+           <strong>desktop é um adicional opcional</strong>:
+           implantação de <strong>R$ 297</strong> (taxa única, com
+           instalação assistida) + <strong>R$ 29/mês</strong> sobre o
+           plano escolhido. O sistema roda localmente, sem depender
+           de internet.</p>
+      </article>
+    </section>
+
+    <section aria-labelledby="titulo-duvidas">
+      <h2 class="titulo-secao" id="titulo-duvidas">Dúvidas frequentes</h2>
+      <details>
+        <summary>Preciso de cartão para testar?</summary>
+        <p>Não. O teste de 7 dias começa só com o cadastro da empresa.
+           Nada é cobrado sem você assinar.</p>
+      </details>
+      <details>
+        <summary>E se eu não assinar depois do teste?</summary>
+        <p>Nada é apagado: você continua entrando e consultando tudo o
+           que já gerou. Só gerar relatórios novos fica pausado até assinar.</p>
+      </details>
+      <details>
+        <summary>Minha planilha fica guardada no servidor?</summary>
+        <p>Não. A planilha é processada e descartada; o histórico guarda
+           apenas o resultado calculado do dashboard.</p>
+      </details>
+      <details>
+        <summary>Já tenho site. Posso assinar só o Aurimetrics?</summary>
+        <p>Pode. Ele funciona sozinho, para qualquer empresa que tenha
+           planilha — com ou sem site.</p>
+      </details>
+    </section>
+  </main>
+
+  <footer class="rodape">
+    <div class="container">
+      <p>Aurimetrics — relatórios e decisões a partir da sua planilha.</p>
+    </div>
+  </footer>
+</body>
+</html>

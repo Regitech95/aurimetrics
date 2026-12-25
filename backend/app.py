@@ -14,6 +14,12 @@ Completo) e só alcança os módulos e modelos dele — ver planos.py.
 Rota de módulo/modelo fora do plano responde 403 claro, sem entregar
 dado nenhum; o que já foi gerado fica guardado para quando a empresa
 voltar a um plano que inclua o recurso.
+
+Assinatura: conta nova entra em teste grátis de 7 dias (cliente de
+site da Skyauri, primeiro mês grátis). Assinatura pausada deixa a
+empresa em somente leitura — consulta tudo, não gera nem altera —
+sem apagar dado nenhum. A cobrança só liga quando houver plataforma
+de pagamento escolhida (ver assinaturas.py); até lá, nada é cobrado.
 """
 
 import logging
@@ -26,6 +32,7 @@ from flask_cors import CORS
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
+import assinaturas
 import banco
 import contabilidade
 import planos
@@ -129,6 +136,42 @@ _MODULO_POR_PREFIXO = (
 )
 
 
+# Com a assinatura pausada, a empresa fica em somente leitura:
+# consultar continua liberado; gerar/importar/exportar/alterar
+# responde 402 claro. Entrar, sair, recuperar senha, trocar de
+# plano e assinar continuam funcionando — e nada é apagado.
+_ROTAS_LIVRES_ASSINATURA_PAUSADA = (
+    "/api/login", "/api/cadastro", "/api/sair", "/api/plano",
+    "/api/assinatura/checkout", "/api/recuperar-senha",
+    "/api/redefinir-senha", "/api/convites/aceitar",
+    "/api/pagamentos/webhook",
+)
+
+
+@app.before_request
+def _bloquear_assinatura_pausada():
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return None
+    if request.path in _ROTAS_LIVRES_ASSINATURA_PAUSADA:
+        return None
+    sessao = _sessao_atual()
+    if sessao is None:
+        return None  # a própria rota responde 401
+    assinatura = banco.obter_assinatura(sessao["empresa_id"])
+    if assinaturas.acesso_liberado(assinatura):
+        return None
+    resumo = assinaturas.resumo_assinatura(sessao["empresa_id"])
+    return jsonify({
+        "erro": "A assinatura da empresa está pausada. Você continua "
+                "consultando tudo o que já foi gerado — nada foi "
+                "apagado. Para voltar a gerar relatórios, assine o "
+                f"plano ({planos.PLANOS[resumo['plano']]['nome']}, "
+                f"R$ {resumo['preco_mensal']}/mês) na tela de planos.",
+        "codigo": "assinatura_pausada",
+        "assinatura": resumo,
+    }), 402
+
+
 @app.before_request
 def _bloquear_modulo_fora_do_plano():
     for prefixo, modulo in _MODULO_POR_PREFIXO:
@@ -176,12 +219,15 @@ def _resposta_com_sessao(dados, usuario_id, status=200):
 
 
 def _dados_usuario(usuario):
+    empresa = {"nome": usuario["empresa_nome"],
+               "plano": planos.resumo_plano(usuario.get("empresa_plano"))}
+    if usuario.get("empresa_id"):
+        empresa["assinatura"] = assinaturas.resumo_assinatura(
+            usuario["empresa_id"])
     return {
         "usuario": {"nome": usuario["nome"], "email": usuario["email"],
                     "papel": usuario.get("papel", "dono")},
-        "empresa": {"nome": usuario["empresa_nome"],
-                    "plano": planos.resumo_plano(
-                        usuario.get("empresa_plano"))},
+        "empresa": empresa,
     }
 
 
@@ -215,14 +261,27 @@ def cadastro():
     if not isinstance(senha, str) or len(senha) < SENHA_MINIMA:
         return jsonify({"erro": f"A senha precisa ter pelo menos "
                                 f"{SENHA_MINIMA} caracteres."}), 400
+    # Cliente de site da Skyauri entra com o primeiro mês grátis.
+    # Se CODIGO_CLIENTE_SITE estiver definido no ambiente, o código
+    # precisa conferir; sem código configurado, vale a marcação.
+    cliente_site = dados.get("cliente_site") is True
+    codigo_esperado = os.environ.get("CODIGO_CLIENTE_SITE", "")
+    if cliente_site and codigo_esperado and \
+            dados.get("codigo_cliente_site") != codigo_esperado:
+        return jsonify({"erro": "Código de cliente de site inválido. "
+                                "Confira o código ou crie a conta sem "
+                                "ele para o teste grátis de 7 dias."}), 400
     email = email.lower()
     if banco.buscar_usuario_por_email(email, somente_ativos=False):
         return jsonify({"erro": "Já existe uma conta com esse e-mail. "
                                 "Entre com ele ou use outro e-mail."}), 409
     try:
-        _empresa_id, usuario_id = banco.criar_empresa_e_usuario(
+        empresa_id, usuario_id = banco.criar_empresa_e_usuario(
             nome_empresa, nome_usuario, email,
-            generate_password_hash(senha, method="scrypt"), plano=plano)
+            generate_password_hash(senha, method="scrypt"), plano=plano,
+            dias_gratis=(planos.PRIMEIRO_MES_GRATIS_DIAS if cliente_site
+                         else planos.TESTE_GRATIS_DIAS),
+            origem="cliente_site" if cliente_site else "cadastro")
     except sqlite3.IntegrityError:
         return jsonify({"erro": "Já existe uma conta com esse e-mail. "
                                 "Entre com ele ou use outro e-mail."}), 409
@@ -233,6 +292,7 @@ def cadastro():
     logger.info("Nova empresa cadastrada: %s", nome_empresa)
     return _resposta_com_sessao(
         _dados_usuario({"nome": nome_usuario, "email": email,
+                        "empresa_id": empresa_id,
                         "empresa_nome": nome_empresa,
                         "empresa_plano": plano}),
         usuario_id, status=201)
@@ -284,7 +344,9 @@ def eu():
                     "email": sessao["email"], "papel": sessao["papel"]},
         "empresa": {"nome": sessao["empresa_nome"],
                     "plano": planos.resumo_plano(
-                        sessao.get("empresa_plano"))},
+                        sessao.get("empresa_plano")),
+                    "assinatura": assinaturas.resumo_assinatura(
+                        sessao["empresa_id"])},
         "csrf": sessao["csrf"],
     })
 
@@ -350,7 +412,74 @@ def trocar_plano():
         _auditar(sessao, "plano_alterado",
                  f"{planos.PLANOS[anterior]['nome']} → "
                  f"{planos.PLANOS[novo_plano]['nome']}")
-    return jsonify({"plano": planos.resumo_plano(novo_plano)})
+    return jsonify({"plano": planos.resumo_plano(novo_plano),
+                    "assinatura": assinaturas.resumo_assinatura(
+                        sessao["empresa_id"])})
+
+
+@app.get("/api/assinatura")
+def minha_assinatura():
+    """Status da assinatura da empresa: teste, ativa ou pausada."""
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    return jsonify({"assinatura": assinaturas.resumo_assinatura(
+        sessao["empresa_id"])})
+
+
+@app.post("/api/assinatura/checkout")
+def assinar():
+    """Começa a assinatura paga na plataforma de pagamento.
+
+    Enquanto a cobrança não estiver ligada (sem plataforma
+    escolhida), responde 503 claro — nenhum link falso é entregue e
+    nada é cobrado.
+    """
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono")
+    if erro_papel:
+        return erro_papel
+    dados = request.get_json(silent=True) or {}
+    plano = dados.get(
+        "plano", planos.normalizar(sessao.get("empresa_plano")))
+    desktop = dados.get("desktop") is True
+    if not planos.plano_valido(plano):
+        return jsonify({"erro": "Plano inválido. Escolha Contabilidade, "
+                                "Lojas, Serviços ou Completo."}), 400
+    try:
+        url = assinaturas.iniciar_checkout(
+            sessao["empresa_id"], plano, sessao["email"],
+            desktop=desktop)
+    except assinaturas.PagamentoNaoLigado as exc:
+        return jsonify({"erro": str(exc),
+                        "codigo": "pagamento_nao_ligado",
+                        "assinatura": assinaturas.resumo_assinatura(
+                            sessao["empresa_id"])}), 503
+    return jsonify({"url_pagamento": url})
+
+
+@app.post("/api/pagamentos/webhook")
+def webhook_pagamento():
+    """Aviso da plataforma de pagamento (pagou, falhou, cancelou).
+
+    Só aceita aviso assinado com o segredo do ambiente; sem segredo
+    configurado, nada é processado.
+    """
+    corpo = request.get_data(cache=True) or b""
+    if not assinaturas.assinatura_webhook_valida(
+            corpo, request.headers.get("X-Assinatura-Webhook", "")):
+        return jsonify({"erro": "Aviso não autorizado."}), 401
+    evento = request.get_json(silent=True) or {}
+    aplicado, detalhe = assinaturas.processar_evento(evento)
+    if aplicado:
+        logger.info("Evento de assinatura aplicado: %s", detalhe)
+    return jsonify({"ok": True, "aplicado": aplicado,
+                    "detalhe": detalhe})
 
 
 # ---------- Dashboard, histórico e alertas ----------

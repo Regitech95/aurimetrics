@@ -18,9 +18,14 @@ para outro são os modelos de relatório e os módulos especializados.
 
 Trocar de plano não apaga nada: relatórios, metas e registros de
 módulos fora do plano atual ficam guardados e voltam a aparecer se a
-empresa retornar a um plano que os inclua. A cobrança/assinatura é
-etapa de lançamento; por enquanto o dono troca de plano livremente e
-contas novas começam no Completo.
+empresa retornar a um plano que os inclua.
+
+Preços aprovados para a assinatura mensal (ver assinaturas.py):
+Lojas e Serviços R$ 49/mês, Contabilidade R$ 99/mês e Completo
+R$ 149/mês, com 7 dias de teste grátis para contas novas e primeiro
+mês grátis para cliente de site da Skyauri. A cobrança em si só liga
+quando houver plataforma de pagamento escolhida; até lá nenhuma
+cobrança é feita e o dono troca de plano livremente.
 """
 
 # Módulos do sistema, com nome e descrição para a tela de planos.
@@ -101,6 +106,7 @@ TODOS_MODELOS = (
 PLANOS = {
     "contabilidade": {
         "nome": "Aurimetrics Contabilidade",
+        "preco_mensal": 99,
         "descricao": "Para escritórios de contabilidade e financeiro "
                      "que atendem várias empresas.",
         "modelos": ("contabilidade", "financeiro", "rh"),
@@ -108,6 +114,7 @@ PLANOS = {
     },
     "lojas": {
         "nome": "Aurimetrics Lojas",
+        "preco_mensal": 49,
         "descricao": "Para comércio e lojas: vendas, estoque, "
                      "marketing, filiais e painel para TV.",
         "modelos": ("vendas", "estoque", "marketing", "financeiro"),
@@ -115,6 +122,7 @@ PLANOS = {
     },
     "servicos": {
         "nome": "Aurimetrics Serviços",
+        "preco_mensal": 49,
         "descricao": "Para prestadores de serviço: atendimento, "
                      "advocacia, equipe, marketing e financeiro.",
         "modelos": ("atendimento", "advocacia", "financeiro", "rh",
@@ -123,6 +131,7 @@ PLANOS = {
     },
     "completo": {
         "nome": "Aurimetrics Completo",
+        "preco_mensal": 149,
         "descricao": "Todos os módulos e modelos, para empresas que "
                      "fazem de tudo um pouco.",
         "modelos": TODOS_MODELOS,
@@ -131,8 +140,24 @@ PLANOS = {
 }
 
 # Contas novas (e empresas criadas antes dos planos) começam no
-# Completo; o dono troca quando quiser, sem cobrança por enquanto.
+# Completo; o dono troca quando quiser.
 PLANO_PADRAO = "completo"
+
+# Teste grátis de contas novas e primeiro mês grátis para quem já é
+# cliente de site da Skyauri (cross-selling).
+TESTE_GRATIS_DIAS = 7
+PRIMEIRO_MES_GRATIS_DIAS = 30
+
+# Adicional desktop (opcional): o uso pelo navegador já está incluso
+# no plano; quem prefere os dados no próprio PC paga a implantação
+# (taxa única) mais um adicional mensal sobre o plano. Valores de
+# referência, ajustáveis por ambiente (ver assinaturas.py).
+DESKTOP_IMPLANTACAO = 297
+DESKTOP_ADICIONAL_MENSAL = 29
+
+
+def preco_mensal(plano):
+    return PLANOS[normalizar(plano)]["preco_mensal"]
 
 
 def plano_valido(plano):
@@ -178,6 +203,7 @@ def resumo_plano(plano):
         "id": plano_id,
         "nome": dados["nome"],
         "descricao": dados["descricao"],
+        "preco_mensal": dados["preco_mensal"],
         "modulos": list(dados["modulos"]),
         "modelos": list(dados["modelos"]),
     }
@@ -195,6 +221,8 @@ def listar_planos(nomes_modelos=None):
             "id": plano_id,
             "nome": plano["nome"],
             "descricao": plano["descricao"],
+            "preco_mensal": plano["preco_mensal"],
+            "teste_gratis_dias": TESTE_GRATIS_DIAS,
             "modelos": [{"id": modelo,
                          "nome": nomes_modelos.get(modelo, modelo)}
                         for modelo in plano["modelos"]],
