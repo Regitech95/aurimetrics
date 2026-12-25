@@ -351,6 +351,9 @@ function desenharDashboard(dados) {
   el("resultado-info").textContent =
     `${dados.linhas_processadas} linhas processadas da sua planilha`;
 
+  desenharSaude(dados.saude);
+  desenharQualidade(dados.qualidade);
+  desenharSimulador(dados.simulador);
   desenharAlertas(el("alertas-resultado"), dados.alertas || []);
   desenharComparacao(dados.comparacao || []);
   desenharAnalises(dados.analises || []);
@@ -638,6 +641,7 @@ function mostrarAreaEmpresa(dados) {
   carregarAgendamento();
   carregarMetas();
   carregarAuditoria();
+  carregarContabilidade();
 }
 
 function mostrarTelaAcesso() {
@@ -1397,3 +1401,551 @@ function desenharAnalises(analises) {
     caixa.appendChild(cartao);
   }
 }
+
+// ---------- Saúde financeira, qualidade e simulador ----------
+
+function desenharSaude(saude) {
+  const caixa = el("saude");
+  caixa.innerHTML = "";
+  caixa.hidden = !saude;
+  if (!saude) return;
+  const titulo = document.createElement("h3");
+  titulo.textContent = "Saúde financeira";
+  caixa.appendChild(titulo);
+  if (saude.nota === null || saude.nota === undefined) {
+    const aviso = document.createElement("p");
+    aviso.className = "saude-leitura";
+    aviso.textContent = saude.aviso || "Sem dados para calcular a nota.";
+    caixa.appendChild(aviso);
+    return;
+  }
+  const nota = document.createElement("div");
+  nota.className = "saude-nota";
+  nota.textContent = `${String(saude.nota).replace(".", ",")} de 10`;
+  caixa.appendChild(nota);
+  const leitura = document.createElement("p");
+  leitura.className = "saude-leitura";
+  leitura.textContent = saude.leitura || "";
+  caixa.appendChild(leitura);
+  for (const componente of saude.componentes || []) {
+    const linha = document.createElement("div");
+    linha.className = "saude-motivo";
+    const nome = document.createElement("strong");
+    nome.textContent = (componente.positivo ? "✓ " : "⚠ ") +
+      componente.nome + ": ";
+    linha.appendChild(nome);
+    linha.appendChild(document.createTextNode(componente.motivo));
+    caixa.appendChild(linha);
+  }
+}
+
+function desenharQualidade(qualidade) {
+  const caixa = el("qualidade");
+  caixa.innerHTML = "";
+  caixa.hidden = !qualidade;
+  if (!qualidade) return;
+  const titulo = document.createElement("h3");
+  titulo.textContent = "Qualidade da planilha";
+  caixa.appendChild(titulo);
+  const resumo = document.createElement("p");
+  resumo.className = "qualidade-resumo";
+  resumo.textContent = qualidade.resumo;
+  caixa.appendChild(resumo);
+  for (const problema of qualidade.problemas || []) {
+    const bloco = document.createElement("div");
+    bloco.className = "qualidade-problema";
+    const cabecalho = document.createElement("strong");
+    cabecalho.textContent = `${problema.titulo} — ` +
+      `${problema.quantidade} linha(s): ${problema.linhas.join(", ")}` +
+      (problema.quantidade > problema.linhas.length ? "…" : "");
+    bloco.appendChild(cabecalho);
+    const detalhe = document.createElement("p");
+    detalhe.textContent = problema.detalhe;
+    bloco.appendChild(detalhe);
+    caixa.appendChild(bloco);
+  }
+}
+
+function desenharSimulador(simulador) {
+  const caixa = el("simulador");
+  caixa.innerHTML = "";
+  caixa.hidden = !simulador;
+  if (!simulador) return;
+  const titulo = document.createElement("h3");
+  titulo.textContent = "Simulador “e se…”";
+  caixa.appendChild(titulo);
+  const base = document.createElement("p");
+  base.className = "qualidade-resumo";
+  const partes = [];
+  if (simulador.receita_atual !== null) {
+    partes.push(`${simulador.rotulo_receita}: ` +
+      formatarValor(simulador.receita_atual, "moeda"));
+  }
+  if (simulador.despesa_atual !== null) {
+    partes.push(`${simulador.rotulo_despesa}: ` +
+      formatarValor(simulador.despesa_atual, "moeda"));
+  }
+  if (simulador.resultado_atual !== null) {
+    partes.push(`Resultado: ` +
+      formatarValor(simulador.resultado_atual, "moeda"));
+  }
+  base.textContent = partes.join(" · ") || "Sem base para simular.";
+  caixa.appendChild(base);
+  if (simulador.aviso) {
+    const aviso = document.createElement("p");
+    aviso.className = "analise-aviso";
+    aviso.textContent = simulador.aviso;
+    caixa.appendChild(aviso);
+  }
+  for (const cenario of simulador.cenarios || []) {
+    const linha = document.createElement("div");
+    linha.className = "simulador-cenario";
+    const valor = cenario.resultado !== null
+      ? `resultado ${formatarValor(cenario.resultado, "moeda")}`
+      : cenario.receita !== null
+        ? formatarValor(cenario.receita, "moeda")
+        : cenario.despesa !== null
+          ? formatarValor(cenario.despesa, "moeda") : "—";
+    linha.textContent = `${cenario.nome}: ${valor}`;
+    caixa.appendChild(linha);
+  }
+  if (simulador.receita_atual === null && simulador.despesa_atual === null) {
+    return;
+  }
+  const controles = document.createElement("div");
+  controles.className = "simulador-controles";
+  controles.innerHTML =
+    `<div class="campo"><label>Variação da receita (%)</label>` +
+    `<input type="range" min="-50" max="100" step="5" value="0" ` +
+    `id="sim-receita"></div>` +
+    `<div class="campo"><label>Corte na despesa (%)</label>` +
+    `<input type="range" min="0" max="80" step="5" value="0" ` +
+    `id="sim-despesa"></div>`;
+  caixa.appendChild(controles);
+  const resultado = document.createElement("p");
+  resultado.className = "simulador-resultado";
+  caixa.appendChild(resultado);
+  const atualizar = () => {
+    const variacao = Number(el("sim-receita").value);
+    const corte = Number(el("sim-despesa").value);
+    const receita = simulador.receita_atual === null ? null
+      : simulador.receita_atual * (1 + variacao / 100);
+    const despesa = simulador.despesa_atual === null ? null
+      : simulador.despesa_atual * (1 - corte / 100);
+    let texto = `Receita ${variacao >= 0 ? "+" : ""}${variacao}% · ` +
+      `despesa -${corte}% → `;
+    if (receita !== null && despesa !== null) {
+      texto += `resultado ${formatarValor(receita - despesa, "moeda")}`;
+    } else if (receita !== null) {
+      texto += formatarValor(receita, "moeda");
+    } else {
+      texto += formatarValor(despesa, "moeda");
+    }
+    resultado.textContent = texto;
+  };
+  controles.querySelector("#sim-receita")
+    .addEventListener("input", atualizar);
+  controles.querySelector("#sim-despesa")
+    .addEventListener("input", atualizar);
+  atualizar();
+}
+
+async function baixarModeloPronto() {
+  try {
+    const resposta = await chamarApi(
+      `/api/modelos/${modeloSelecionado}/planilha-modelo`, {}, 30000);
+    if (!resposta.ok) {
+      const dados = await resposta.json().catch(() => ({}));
+      mostrarMensagem(dados.erro || "Não foi possível baixar o modelo.",
+                      "erro");
+      return;
+    }
+    const arquivo = await resposta.blob();
+    const endereco = URL.createObjectURL(arquivo);
+    const link = document.createElement("a");
+    link.href = endereco;
+    link.download = `modelo-aurimetrics-${modeloSelecionado}.xlsx`;
+    link.click();
+    URL.revokeObjectURL(endereco);
+    mostrarMensagem("Planilha-modelo baixada. Apague as linhas de " +
+                    "exemplo e preencha com os seus dados.", "sucesso");
+  } catch (erro) {
+    mostrarMensagem(mensagemFalhaServidor(erro, "baixar o modelo"), "erro");
+  }
+}
+
+// ---------- Contabilidade terceirizada ----------
+
+let clientesContabeis = [];
+
+function mensagemContabilidade(texto, tipo = "") {
+  const mensagem = el("mensagem-contabilidade");
+  mensagem.textContent = texto;
+  mensagem.className = "mensagem " + tipo;
+}
+
+function competenciaConta() {
+  const valor = el("conta-competencia").value;
+  if (valor) return valor;
+  const hoje = new Date();
+  return `${hoje.getFullYear()}-${String(hoje.getMonth() + 1)
+    .padStart(2, "0")}`;
+}
+
+function clienteContaSelecionado() {
+  const id = Number(el("conta-cliente").value);
+  return clientesContabeis.find((c) => c.id === id) || null;
+}
+
+function linhaHistorico(texto, botoes = []) {
+  const item = document.createElement("div");
+  item.className = "historico-item";
+  const rotulo = document.createElement("span");
+  rotulo.textContent = texto;
+  item.appendChild(rotulo);
+  for (const { rotulo: textoBotao, acao } of botoes) {
+    const botao = document.createElement("button");
+    botao.className = "btn btn-secundario";
+    botao.type = "button";
+    botao.textContent = textoBotao;
+    botao.addEventListener("click", acao);
+    item.appendChild(botao);
+  }
+  return item;
+}
+
+async function acaoContabilidade(caminho, opcoes, sucesso) {
+  try {
+    const resposta = await chamarApi(caminho, {
+      ...opcoes,
+      headers: cabecalhosCsrf({ "Content-Type": "application/json" }),
+    }, 30000);
+    const dados = await resposta.json().catch(() => ({}));
+    if (!resposta.ok) {
+      mensagemContabilidade(dados.erro || "Não foi possível concluir.",
+                            "erro");
+      return null;
+    }
+    if (sucesso) mensagemContabilidade(sucesso, "sucesso");
+    return dados;
+  } catch (erro) {
+    mensagemContabilidade(
+      mensagemFalhaServidor(erro, "concluir a ação"), "erro");
+    return null;
+  }
+}
+
+async function carregarContabilidade() {
+  if (!el("conta-competencia").value) {
+    el("conta-competencia").value = competenciaConta();
+  }
+  const competencia = competenciaConta();
+  try {
+    const resposta = await chamarApi(
+      `/api/contabilidade/carteira?competencia=${competencia}`, {}, 20000);
+    if (!resposta.ok) return;
+    const dados = await resposta.json();
+    clientesContabeis = dados.carteira;
+    const seletor = el("conta-cliente");
+    const selecionado = seletor.value;
+    seletor.innerHTML = "";
+    for (const cliente of clientesContabeis) {
+      const opcao = document.createElement("option");
+      opcao.value = cliente.id;
+      opcao.textContent = cliente.nome;
+      seletor.appendChild(opcao);
+    }
+    if (selecionado) seletor.value = selecionado;
+    el("conta-resumo").textContent =
+      `${dados.resumo.clientes} cliente(s) na carteira · ` +
+      `${dados.resumo.em_dia} em dia · ` +
+      `${dados.resumo.com_pendencia} com pendência em ${competencia}.`;
+    const lista = el("lista-carteira");
+    lista.innerHTML = "";
+    if (!clientesContabeis.length) {
+      lista.appendChild(linhaHistorico(
+        "Nenhum cliente cadastrado ainda. Adicione a primeira empresa " +
+        "atendida abaixo."));
+    }
+    for (const cliente of clientesContabeis) {
+      const estado = cliente.em_dia
+        ? "em dia"
+        : "pendências: " + cliente.pendencias.join("; ");
+      lista.appendChild(linhaHistorico(
+        `${cliente.nome} — ${estado}`));
+    }
+    await Promise.all([carregarObrigacoesTarefas(competencia),
+                       carregarFechamento(competencia),
+                       carregarHonorarios(competencia)]);
+  } catch (erro) { /* painel complementar */ }
+}
+
+async function carregarObrigacoesTarefas(competencia) {
+  const cliente = clienteContaSelecionado();
+  const filtro = cliente ? `&cliente_id=${cliente.id}` : "";
+  const [respObrigacoes, respTarefas] = await Promise.all([
+    chamarApi(`/api/contabilidade/obrigacoes?competencia=${competencia}` +
+              filtro, {}, 20000).catch(() => null),
+    chamarApi(`/api/contabilidade/tarefas?abertas=0` +
+              (cliente ? `&cliente_id=${cliente.id}` : ""), {}, 20000)
+      .catch(() => null),
+  ]);
+  const listaObrigacoes = el("lista-obrigacoes");
+  listaObrigacoes.innerHTML = "";
+  if (respObrigacoes && respObrigacoes.ok) {
+    const dados = await respObrigacoes.json();
+    if (!dados.obrigacoes.length) {
+      listaObrigacoes.appendChild(linhaHistorico(
+        "Nenhuma obrigação nesta competência."));
+    }
+    for (const obrigacao of dados.obrigacoes) {
+      const botoes = [];
+      if (meuPapel !== "leitor" && obrigacao.status !== "concluida") {
+        botoes.push({ rotulo: "Concluir", acao: async () => {
+          await acaoContabilidade(
+            `/api/contabilidade/obrigacoes/${obrigacao.id}`,
+            { method: "PATCH",
+              body: JSON.stringify({ status: "concluida" }) },
+            "Obrigação concluída.");
+          carregarContabilidade();
+        } });
+      }
+      listaObrigacoes.appendChild(linhaHistorico(
+        `${obrigacao.cliente_nome} · ${obrigacao.titulo} ` +
+        `(${obrigacao.tipo}) — vence ${obrigacao.vencimento} · ` +
+        obrigacao.situacao.replace("_", " "), botoes));
+    }
+  }
+  const listaTarefas = el("lista-tarefas");
+  listaTarefas.innerHTML = "";
+  if (respTarefas && respTarefas.ok) {
+    const dados = await respTarefas.json();
+    const abertas = dados.tarefas.filter((t) => t.status === "aberta");
+    if (!abertas.length) {
+      listaTarefas.appendChild(linhaHistorico("Nenhuma tarefa aberta."));
+    }
+    for (const tarefa of abertas) {
+      const botoes = [];
+      if (meuPapel !== "leitor") {
+        botoes.push({ rotulo: "Concluir", acao: async () => {
+          await acaoContabilidade(
+            `/api/contabilidade/tarefas/${tarefa.id}`,
+            { method: "PATCH",
+              body: JSON.stringify({ status: "concluida" }) },
+            "Tarefa concluída.");
+          carregarContabilidade();
+        } });
+      }
+      listaTarefas.appendChild(linhaHistorico(
+        `${tarefa.cliente_nome} · ${tarefa.titulo} — prazo ` +
+        `${tarefa.prazo} · prioridade ${tarefa.prioridade}` +
+        (tarefa.responsavel_nome ? ` · ${tarefa.responsavel_nome}` : "") +
+        (tarefa.situacao === "atrasada" ? " · ATRASADA" : ""), botoes));
+    }
+  }
+}
+
+async function carregarFechamento(competencia) {
+  const lista = el("lista-fechamento");
+  lista.innerHTML = "";
+  const cliente = clienteContaSelecionado();
+  if (!cliente) {
+    lista.appendChild(linhaHistorico(
+      "Cadastre um cliente para acompanhar o fechamento."));
+    return;
+  }
+  const resposta = await chamarApi(
+    `/api/contabilidade/fechamento?cliente_id=${cliente.id}` +
+    `&competencia=${competencia}`, {}, 20000).catch(() => null);
+  if (!resposta || !resposta.ok) return;
+  const fechamento = (await resposta.json()).fechamento;
+  lista.appendChild(linhaHistorico(
+    `${fechamento.cliente_nome} · ${competencia}: ` +
+    `${fechamento.percentual}% fechado` +
+    (fechamento.faltando.length
+      ? ` — falta: ${fechamento.faltando.join(", ")}` : " — mês fechado!")));
+  for (const item of fechamento.itens) {
+    const botoes = [];
+    if (item.origem === "manual" && meuPapel !== "leitor") {
+      botoes.push({
+        rotulo: item.concluido ? "Reabrir" : "Marcar concluído",
+        acao: async () => {
+          await acaoContabilidade("/api/contabilidade/fechamento", {
+            method: "PUT",
+            body: JSON.stringify({
+              cliente_id: cliente.id, competencia,
+              item: item.chave, concluido: !item.concluido }),
+          }, "Fechamento atualizado.");
+          carregarContabilidade();
+        },
+      });
+    }
+    lista.appendChild(linhaHistorico(
+      `${item.concluido ? "✓" : "○"} ${item.rotulo}` +
+      (item.detalhe ? ` — ${item.detalhe}` : ""), botoes));
+  }
+}
+
+async function carregarHonorarios(competencia) {
+  const lista = el("lista-honorarios");
+  lista.innerHTML = "";
+  const resposta = await chamarApi(
+    `/api/contabilidade/honorarios?competencia=${competencia}`,
+    {}, 20000).catch(() => null);
+  if (!resposta || !resposta.ok) return;
+  const dados = await resposta.json();
+  const resumo = dados.resumo;
+  el("honorarios-resumo").textContent =
+    `Cobrado ${formatarValor(resumo.total_cobrado, "moeda")} · ` +
+    `recebido ${formatarValor(resumo.total_recebido, "moeda")} · ` +
+    `em aberto ${formatarValor(resumo.total_em_aberto, "moeda")} · ` +
+    `atrasado ${formatarValor(resumo.total_atrasado, "moeda")} ` +
+    `(${resumo.quantidade_atrasada} cobrança(s)).`;
+  if (!dados.honorarios.length) {
+    lista.appendChild(linhaHistorico(
+      "Nenhuma cobrança nesta competência. Use o botão acima para " +
+      "gerar a partir do honorário mensal de cada cliente."));
+  }
+  for (const honorario of dados.honorarios) {
+    const botoes = [];
+    if (meuPapel !== "leitor" && honorario.situacao !== "pago") {
+      botoes.push({ rotulo: "Marcar pago", acao: async () => {
+        await acaoContabilidade(
+          `/api/contabilidade/honorarios/${honorario.id}`,
+          { method: "PATCH", body: JSON.stringify({ pago: true }) },
+          "Honorário marcado como pago.");
+        carregarContabilidade();
+      } });
+    }
+    lista.appendChild(linhaHistorico(
+      `${honorario.cliente_nome} — ` +
+      `${formatarValor(honorario.valor, "moeda")} · vence ` +
+      `${honorario.vencimento} · ${honorario.situacao.replace("_", " ")}`,
+      botoes));
+  }
+}
+
+function configurarContabilidade() {
+  el("btn-modelo-pronto").addEventListener("click", baixarModeloPronto);
+  el("btn-conta-atualizar").addEventListener("click",
+                                             carregarContabilidade);
+  el("conta-competencia").addEventListener("change",
+                                           carregarContabilidade);
+  el("conta-cliente").addEventListener("change", carregarContabilidade);
+  el("form-cliente-contabil").addEventListener("submit", async (evento) => {
+    evento.preventDefault();
+    const dados = await acaoContabilidade("/api/contabilidade/clientes", {
+      method: "POST",
+      body: JSON.stringify({
+        nome: el("cliente-nome").value.trim(),
+        regime: el("cliente-regime").value.trim(),
+        honorario_mensal: Number(el("cliente-honorario").value || 0),
+        dia_vencimento_honorario: Number(el("cliente-dia").value || 10),
+        documentos_esperados: el("cliente-documentos").value.trim(),
+      }),
+    }, "Cliente adicionado à carteira.");
+    if (dados) {
+      el("cliente-nome").value = "";
+      carregarContabilidade();
+    }
+  });
+  el("form-documento").addEventListener("submit", async (evento) => {
+    evento.preventDefault();
+    const cliente = clienteContaSelecionado();
+    if (!cliente) return;
+    const dados = await acaoContabilidade("/api/contabilidade/documentos", {
+      method: "POST",
+      body: JSON.stringify({
+        cliente_id: cliente.id, competencia: competenciaConta(),
+        tipo_documento: el("documento-tipo").value.trim(),
+      }),
+    }, "Recebimento registrado.");
+    if (dados) {
+      el("documento-tipo").value = "";
+      carregarContabilidade();
+    }
+  });
+  el("form-obrigacao").addEventListener("submit", async (evento) => {
+    evento.preventDefault();
+    const cliente = clienteContaSelecionado();
+    if (!cliente) return;
+    const dados = await acaoContabilidade("/api/contabilidade/obrigacoes", {
+      method: "POST",
+      body: JSON.stringify({
+        cliente_id: cliente.id, competencia: competenciaConta(),
+        titulo: el("obrigacao-titulo").value.trim(),
+        tipo: el("obrigacao-tipo").value,
+        vencimento: el("obrigacao-vencimento").value,
+      }),
+    }, "Obrigação adicionada ao calendário.");
+    if (dados) {
+      el("obrigacao-titulo").value = "";
+      carregarContabilidade();
+    }
+  });
+  el("form-tarefa").addEventListener("submit", async (evento) => {
+    evento.preventDefault();
+    const cliente = clienteContaSelecionado();
+    if (!cliente) return;
+    const dados = await acaoContabilidade("/api/contabilidade/tarefas", {
+      method: "POST",
+      body: JSON.stringify({
+        cliente_id: cliente.id,
+        titulo: el("tarefa-titulo").value.trim(),
+        prazo: el("tarefa-prazo").value,
+        prioridade: el("tarefa-prioridade").value,
+      }),
+    }, "Tarefa criada para a equipe.");
+    if (dados) {
+      el("tarefa-titulo").value = "";
+      carregarContabilidade();
+    }
+  });
+  el("btn-honorarios-gerar").addEventListener("click", async () => {
+    const dados = await acaoContabilidade(
+      "/api/contabilidade/honorarios/gerar", {
+        method: "POST",
+        body: JSON.stringify({ competencia: competenciaConta() }),
+      }, "Cobranças da competência geradas.");
+    if (dados) carregarContabilidade();
+  });
+  el("btn-conta-relatorio").addEventListener("click", async () => {
+    const cliente = clienteContaSelecionado();
+    if (!cliente) {
+      mensagemContabilidade("Cadastre um cliente primeiro.", "erro");
+      return;
+    }
+    try {
+      const resposta = await chamarApi(
+        "/api/contabilidade/relatorio-cliente", {
+          method: "POST",
+          headers: cabecalhosCsrf({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            cliente_id: cliente.id,
+            competencia: competenciaConta(),
+            resultado: ultimoResultado || undefined,
+          }),
+        }, 60000);
+      if (!resposta.ok) {
+        const dados = await resposta.json().catch(() => ({}));
+        mensagemContabilidade(dados.erro || "Não foi possível gerar o PDF.",
+                              "erro");
+        return;
+      }
+      const arquivo = await resposta.blob();
+      const endereco = URL.createObjectURL(arquivo);
+      const link = document.createElement("a");
+      link.href = endereco;
+      link.download = `relatorio-${competenciaConta()}.pdf`;
+      link.click();
+      URL.revokeObjectURL(endereco);
+      mensagemContabilidade("PDF do cliente baixado, pronto para enviar.",
+                            "sucesso");
+    } catch (erro) {
+      mensagemContabilidade(
+        mensagemFalhaServidor(erro, "gerar o PDF"), "erro");
+    }
+  });
+}
+
+configurarContabilidade();

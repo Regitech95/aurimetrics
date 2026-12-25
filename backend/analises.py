@@ -424,6 +424,7 @@ def gerar_analises(df, modelo_id, hoje=None):
     seguro(_ticket_por_canal, df, modelo_id)
     seguro(_sazonalidade, df, modelo_id)
     seguro(_resumo_semana, df, modelo_id, hoje)
+    seguro(_comparar_com_passado, df, modelo_id)
     return analises
 
 
@@ -713,3 +714,82 @@ def _resumo_semana(df, modelo_id, hoje):
                    detalhe=f"semana até {referencia.strftime('%d/%m/%Y')}")]
     return _analise(titulo, "A semana em linguagem simples, só com os "
                             "números reais da planilha.", itens)
+
+
+def _comparar_com_passado(df, modelo_id):
+    """Melhor e pior mês da planilha e o que mudou entre eles."""
+    titulo = "Comparar com o próprio passado"
+    serie = _serie_mensal(df, modelo_id)
+    if serie is None:
+        return _analise(titulo, "Melhor mês, pior mês e o que mudou.",
+                        aviso="Este modelo não tem série mensal para "
+                              "comparar com o passado.")
+    datas, valores, rotulo, formato = serie
+    validos = datas.notna()
+    mensal = valores[validos].groupby(
+        datas[validos].dt.to_period("M")).sum().sort_index()
+    if len(mensal) < 2:
+        return _analise(titulo, "Melhor mês, pior mês e o que mudou.",
+                        aviso="Precisa de pelo menos 2 meses de dados; "
+                              f"a planilha tem {len(mensal)}.")
+
+    def rotulo_mes(periodo):
+        return f"{MESES[periodo.month - 1]}/{str(periodo.year)[2:]}"
+
+    melhor, pior = mensal.idxmax(), mensal.idxmin()
+    valor_melhor, valor_pior = float(mensal.max()), float(mensal.min())
+    itens = [
+        _item(f"Melhor mês: {rotulo_mes(melhor)}", round(valor_melhor, 2),
+              formato=formato, detalhe=f"{rotulo} do mês"),
+        _item(f"Pior mês: {rotulo_mes(pior)}", round(valor_pior, 2),
+              formato=formato, detalhe=f"{rotulo} do mês"),
+    ]
+    diferenca = valor_melhor - valor_pior
+    detalhe_diferenca = f"{rotulo} a mais no melhor mês"
+    if valor_pior:
+        detalhe_diferenca += (f" · {diferenca / abs(valor_pior) * 100:.1f}% "
+                              "acima do pior mês").replace(".", ",")
+    itens.append(_item("Diferença entre os dois", round(diferenca, 2),
+                       formato=formato, detalhe=detalhe_diferenca))
+
+    # O que mudou: compara o agrupamento principal (categoria, produto,
+    # canal...) entre o melhor e o pior mês, quando a planilha tem.
+    periodos = datas.dt.to_period("M")
+    for campo, nome_campo in (("categoria", "categoria"),
+                              ("produto", "produto"),
+                              ("canal", "canal"),
+                              ("campanha", "campanha"),
+                              ("vendedor", "vendedor")):
+        if campo not in df.columns:
+            continue
+        mascara_melhor = validos & (periodos == melhor)
+        mascara_pior = validos & (periodos == pior)
+        por_grupo_melhor = valores[mascara_melhor].groupby(
+            df.loc[mascara_melhor, campo].fillna("Não informado")).sum()
+        por_grupo_pior = valores[mascara_pior].groupby(
+            df.loc[mascara_pior, campo].fillna("Não informado")).sum()
+        grupos = por_grupo_melhor.index.union(por_grupo_pior.index)
+        mudancas = (por_grupo_melhor.reindex(grupos, fill_value=0)
+                    - por_grupo_pior.reindex(grupos, fill_value=0))
+        if mudancas.empty:
+            continue
+        maior_alta = mudancas.idxmax()
+        if float(mudancas.max()) > 0:
+            itens.append(_item(
+                f"O que mais puxou para cima: {maior_alta} "
+                f"({nome_campo})",
+                round(float(mudancas.max()), 2), formato=formato,
+                detalhe=f"diferença entre {rotulo_mes(melhor)} e "
+                        f"{rotulo_mes(pior)}"))
+        maior_queda = mudancas.idxmin()
+        if float(mudancas.min()) < 0 and maior_queda != maior_alta:
+            itens.append(_item(
+                f"O que mais caiu: {maior_queda} ({nome_campo})",
+                round(float(mudancas.min()), 2), formato=formato,
+                detalhe=f"diferença entre {rotulo_mes(melhor)} e "
+                        f"{rotulo_mes(pior)}"))
+        break
+    return _analise(
+        titulo,
+        "Seu melhor mês contra o pior, com o que mudou entre eles — "
+        "para repetir o que funcionou.", itens)

@@ -66,6 +66,28 @@ por módulos sem reconstruir a base.
   (vazamento), prazos/vencimentos da semana e previsão simples do
   próximo mês (estimativa rotulada, com a base usada). Quando falta
   coluna, a análise mostra aviso honesto em vez de inventar número
+- **Saúde financeira em nota de 0 a 10**, com o motivo de cada
+  componente (crescimento, margem, contas vencidas, prazos,
+  satisfação, qualidade dos dados...). Componente sem dado na
+  planilha não entra na conta
+- **Simulador "e se"**: vender X% mais, cortar Y% da despesa e ver o
+  resultado antes de decidir, com cenários prontos de +10%/-10%
+- **Comparar com o próprio passado**: melhor mês, pior mês, a
+  diferença entre eles e o que mais puxou para cima ou caiu
+- **Qualidade da planilha**: antes do relatório, o sistema aponta
+  linhas duplicadas, valores faltando nas colunas obrigatórias,
+  datas e números inválidos e valores negativos, com o número das
+  linhas para corrigir na origem
+- **Planilhas-modelo prontas por área** para baixar (.xlsx com as
+  colunas certas, linhas de exemplo e aba de instruções)
+- **Contabilidade terceirizada** (escritório que atende várias
+  empresas): carteira de clientes com quem enviou documentos e quem
+  está pendente, calendário de obrigações e vencimentos por cliente
+  (impostos, folha, fechamento) com alerta de atraso, fechamento
+  mensal por cliente com checklist automático + manual, relatório
+  mensal em PDF com a identidade do escritório para enviar ao
+  cliente, honorários do escritório (quem pagou, quem atrasou,
+  receita por cliente) e tarefas da equipe por cliente e prazo
 
 ## Modelos por área
 
@@ -94,6 +116,9 @@ aurimetrics/
 │   ├── modelos.py        # definição dos modelos por área (colunas e aliases)
 │   ├── processamento.py  # cálculo, comparação de períodos e alertas
 │   ├── analises.py       # análises de decisão (lucro, atraso, previsão...)
+│   ├── decisoes.py       # saúde 0-10, simulador "e se", qualidade da planilha
+│   ├── modelos_prontos.py # planilhas-modelo .xlsx por área para baixar
+│   ├── contabilidade.py  # regras da contabilidade terceirizada
 │   ├── relatorio.py      # geração do relatório em PDF para reunião
 │   ├── exportacao.py     # exportação em Excel (.xlsx) e slides (.pptx)
 │   ├── email_envio.py    # envio de e-mail desacoplado (SMTP por ambiente)
@@ -107,7 +132,8 @@ aurimetrics/
 │   ├── test_processamento.py
 │   ├── test_contas_historico_alertas.py
 │   ├── test_equipe_recuperacao_exportacao_agendamento.py
-│   └── test_metas_unidades_google_auditoria_analises.py
+│   ├── test_metas_unidades_google_auditoria_analises.py
+│   └── test_saude_simulador_contabilidade.py
 ├── Dockerfile            # imagem do backend
 ├── nginx/default.conf    # frontend + proxy /api para o backend
 ├── docker-compose.yml    # backend + frontend juntos
@@ -150,13 +176,33 @@ servidor e, no futuro, processar planilhas em fila sem mudar a lógica.
 | `/api/importar-google-sheets` | POST | Importa planilha por link compartilhado e gera o dashboard |
 | `/api/comparar-unidades` | GET | Indicadores do relatório mais recente de cada unidade |
 | `/api/auditoria` | GET | Ações registradas na empresa (só o dono) |
+| `/api/modelos/<id>/planilha-modelo` | GET | Baixa a planilha-modelo da área (.xlsx) |
+| `/api/contabilidade/clientes` | GET / POST | Carteira de empresas atendidas pelo escritório |
+| `/api/contabilidade/clientes/<id>` | PATCH / DELETE | Atualiza ou exclui cliente (excluir só o dono) |
+| `/api/contabilidade/carteira` | GET | Visão da carteira na competência: documentos, pendências, honorário, tarefas |
+| `/api/contabilidade/documentos` | POST | Registra documento recebido do cliente |
+| `/api/contabilidade/documentos/<id>` | DELETE | Exclui registro de documento (só o dono) |
+| `/api/contabilidade/obrigacoes` | GET / POST | Calendário de obrigações por cliente, com situação (atrasada, vence hoje) |
+| `/api/contabilidade/obrigacoes/<id>` | PATCH / DELETE | Conclui/atualiza ou exclui obrigação |
+| `/api/contabilidade/fechamento` | GET / PUT | Checklist do fechamento mensal do cliente (PUT marca item manual) |
+| `/api/contabilidade/honorarios` | GET / POST | Honorários do escritório com resumo e receita por cliente |
+| `/api/contabilidade/honorarios/gerar` | POST | Gera as cobranças da competência a partir do honorário mensal |
+| `/api/contabilidade/honorarios/<id>` | PATCH / DELETE | Marca pago/atualiza ou exclui honorário |
+| `/api/contabilidade/tarefas` | GET / POST | Tarefas da equipe por cliente e prazo |
+| `/api/contabilidade/tarefas/<id>` | PATCH / DELETE | Conclui/atualiza ou exclui tarefa |
+| `/api/contabilidade/relatorio-cliente` | POST | PDF mensal com a identidade do escritório para enviar ao cliente |
 
 Rotas além de `/api/saude`, `/api/modelos`, `/api/convites/aceitar`,
 `/api/recuperar-senha` e `/api/redefinir-senha` exigem login. Pedidos
 que alteram dados levam o cabeçalho `X-CSRF-Token` entregue no login e
 em `/api/eu`. Papéis: gerar dashboard e importar pedem dono ou membro;
 gerenciar equipe, metas, agendamento, excluir histórico e ver a
-auditoria pedem dono; leitor consulta e exporta.
+auditoria pedem dono; leitor consulta e exporta. Na contabilidade
+terceirizada, leitor só consulta a carteira; dono e membro registram
+documentos, obrigações, fechamento, honorários e tarefas; excluir
+cliente, documento, obrigação, honorário ou tarefa pede o dono. A
+carteira é isolada por escritório: cliente de outro escritório
+responde 404, como se não existisse.
 
 ## Como rodar
 
@@ -249,7 +295,8 @@ guardado cifrado no banco.
   guarda só o resumo (hash) do token, nunca o token em si. Em produção com
   HTTPS, defina `COOKIE_SEGURO=1`
 - Isolamento entre empresas em todas as consultas (histórico, alertas,
-  equipe, metas, unidades e auditoria): dado de outra empresa responde
+  equipe, metas, unidades, auditoria e carteira de clientes da
+  contabilidade terceirizada): dado de outra empresa responde
   404, como se não existisse
 - Papéis por empresa (dono/membro/leitor) conferidos no servidor em
   cada rota; remover uma pessoa encerra as sessões dela na hora e a
@@ -301,6 +348,18 @@ guardado cifrado no banco.
       vendedores/equipe, clientes inativos que sumiram, itens
       acabando x encalhados, ticket médio por canal, sazonalidade
       por mês e resumo da semana em linguagem simples
+- [x] Saúde financeira em nota de 0 a 10 com motivos, simulador
+      "e se" (vender mais / cortar despesa), comparar com o próprio
+      passado (melhor/pior mês e o que mudou), qualidade da planilha
+      (duplicados, faltantes, datas erradas) e planilhas-modelo
+      prontas por área para baixar
+- [x] Contabilidade terceirizada: carteira de clientes do escritório
+      (documentos enviados x pendentes), calendário de obrigações e
+      vencimentos por cliente com alerta de atraso, fechamento
+      mensal por cliente com checklist, relatório mensal em PDF com
+      a identidade do escritório, honorários (quem pagou, quem
+      atrasou, receita por cliente) e tarefas da equipe por cliente
+      e prazo
 - [ ] Processamento em fila para planilhas grandes e muitos acessos simultâneos
 
 ### Etapa de lançamento (quando for vender)

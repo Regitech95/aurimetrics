@@ -21,12 +21,14 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
 import banco
+import contabilidade
 import email_envio
 import google_sheets
 from exportacao import gerar_apresentacao, gerar_excel
 from modelos import listar_modelos
 from processamento import ErroPlanilha, processar
-from relatorio import gerar_pdf
+from modelos_prontos import gerar_planilha_modelo, nome_arquivo_modelo
+from relatorio import gerar_pdf, gerar_pdf_cliente
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(message)s")
@@ -846,6 +848,740 @@ def auditoria():
         return erro_papel
     return jsonify({"registros": banco.listar_auditoria(
         sessao["empresa_id"])})
+
+
+# ---------- Planilhas-modelo prontas ----------
+
+@app.get("/api/modelos/<modelo_id>/planilha-modelo")
+def planilha_modelo(modelo_id):
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    conteudo = gerar_planilha_modelo(modelo_id)
+    if conteudo is None:
+        return jsonify({"erro": "Modelo não encontrado."}), 404
+    return Response(
+        conteudo,
+        mimetype=("application/vnd.openxmlformats-officedocument"
+                  ".spreadsheetml.sheet"),
+        headers={"Content-Disposition":
+                 f"attachment; filename={nome_arquivo_modelo(modelo_id)}"})
+
+
+# ---------- Contabilidade terceirizada ----------
+# Escritório que atende várias empresas: carteira de clientes,
+# documentos, obrigações, fechamento mensal, honorários e tarefas.
+# Leitor consulta; dono e membro registram; excluir pede dono.
+
+def _competencia_do_pedido(dados=None):
+    from datetime import date as _date
+    valor = (dados or {}).get("competencia") or request.args.get("competencia")
+    if not valor:
+        hoje = _date.today()
+        return f"{hoje.year:04d}-{hoje.month:02d}", None
+    if not contabilidade.competencia_valida(valor):
+        return None, (jsonify({"erro": "Competência inválida. "
+                                       "Use o formato AAAA-MM."}), 400)
+    return valor, None
+
+
+def _cliente_do_escritorio(sessao, cliente_id):
+    if not isinstance(cliente_id, int) or isinstance(cliente_id, bool):
+        return None
+    return banco.buscar_cliente_contabil(sessao["empresa_id"], cliente_id)
+
+
+def _responsavel_valido(sessao, responsavel_id):
+    if responsavel_id is None:
+        return None, None
+    if (not isinstance(responsavel_id, int)
+            or isinstance(responsavel_id, bool)
+            or banco.buscar_membro(sessao["empresa_id"],
+                                   responsavel_id) is None):
+        return None, (jsonify({"erro": "Responsável não encontrado "
+                                       "na equipe."}), 400)
+    return responsavel_id, None
+
+
+def _numero_positivo(dados, campo, permitir_zero=False):
+    valor = dados.get(campo)
+    if (not isinstance(valor, (int, float)) or isinstance(valor, bool)
+            or valor < 0 or (valor == 0 and not permitir_zero)):
+        return None
+    return float(valor)
+
+
+@app.get("/api/contabilidade/clientes")
+def contabilidade_clientes():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    return jsonify({"clientes": banco.listar_clientes_contabeis(
+        sessao["empresa_id"], somente_ativos=False)})
+
+
+def _validar_cliente(dados, parcial=False):
+    resultado = {}
+    nome = _texto(dados, "nome", 2, 160)
+    if nome:
+        resultado["nome"] = nome
+    elif not parcial:
+        return None, "Informe o nome da empresa cliente."
+    for campo, limite in (("documento", 30), ("regime", 60),
+                          ("documentos_esperados", 500)):
+        if campo in dados:
+            valor = _texto(dados, campo, 0, limite)
+            if valor is None:
+                return None, f"Campo {campo} inválido."
+            resultado[campo] = valor
+    if "contato_email" in dados:
+        email = _texto(dados, "contato_email", 0, 254) or ""
+        if email and not EMAIL_VALIDO.match(email):
+            return None, "E-mail de contato inválido."
+        resultado["contato_email"] = email.lower()
+    if "honorario_mensal" in dados:
+        valor = _numero_positivo(dados, "honorario_mensal",
+                                 permitir_zero=True)
+        if valor is None:
+            return None, "Honorário mensal inválido."
+        resultado["honorario_mensal"] = round(valor, 2)
+    if "dia_vencimento_honorario" in dados:
+        dia = dados.get("dia_vencimento_honorario")
+        if (not isinstance(dia, int) or isinstance(dia, bool)
+                or not 1 <= dia <= 31):
+            return None, "Dia de vencimento do honorário inválido (1 a 31)."
+        resultado["dia_vencimento_honorario"] = dia
+    if "ativo" in dados:
+        if not isinstance(dados["ativo"], bool):
+            return None, "Campo ativo inválido."
+        resultado["ativo"] = 1 if dados["ativo"] else 0
+    return resultado, None
+
+
+@app.post("/api/contabilidade/clientes")
+def contabilidade_criar_cliente():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono", "membro")
+    if erro_papel:
+        return erro_papel
+    dados, problema = _validar_cliente(request.get_json(silent=True) or {})
+    if problema:
+        return jsonify({"erro": problema}), 400
+    cliente_id = banco.criar_cliente_contabil(sessao["empresa_id"], dados)
+    _auditar(sessao, "cliente_contabil_criado", dados["nome"])
+    return jsonify({"cliente": banco.buscar_cliente_contabil(
+        sessao["empresa_id"], cliente_id)}), 201
+
+
+@app.patch("/api/contabilidade/clientes/<int:cliente_id>")
+def contabilidade_atualizar_cliente(cliente_id):
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono", "membro")
+    if erro_papel:
+        return erro_papel
+    if _cliente_do_escritorio(sessao, cliente_id) is None:
+        return jsonify({"erro": "Cliente não encontrado."}), 404
+    dados, problema = _validar_cliente(
+        request.get_json(silent=True) or {}, parcial=True)
+    if problema or not dados:
+        return jsonify({"erro": problema or "Nada para atualizar."}), 400
+    banco.atualizar_cliente_contabil(sessao["empresa_id"], cliente_id, dados)
+    _auditar(sessao, "cliente_contabil_atualizado", f"cliente {cliente_id}")
+    return jsonify({"cliente": banco.buscar_cliente_contabil(
+        sessao["empresa_id"], cliente_id)})
+
+
+@app.delete("/api/contabilidade/clientes/<int:cliente_id>")
+def contabilidade_excluir_cliente(cliente_id):
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono")
+    if erro_papel:
+        return erro_papel
+    cliente = _cliente_do_escritorio(sessao, cliente_id)
+    if cliente is None or not banco.excluir_cliente_contabil(
+            sessao["empresa_id"], cliente_id):
+        return jsonify({"erro": "Cliente não encontrado."}), 404
+    _auditar(sessao, "cliente_contabil_excluido", cliente["nome"])
+    return jsonify({"ok": True})
+
+
+@app.get("/api/contabilidade/carteira")
+def contabilidade_carteira():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    competencia, problema = _competencia_do_pedido()
+    if problema:
+        return problema
+    empresa_id = sessao["empresa_id"]
+    carteira = contabilidade.montar_carteira(
+        banco.listar_clientes_contabeis(empresa_id),
+        banco.listar_documentos_clientes(empresa_id, competencia),
+        banco.listar_obrigacoes(empresa_id, competencia),
+        banco.listar_honorarios(empresa_id, competencia),
+        banco.listar_tarefas_contabeis(empresa_id),
+    )
+    return jsonify({"competencia": competencia, "carteira": carteira,
+                    "resumo": {
+                        "clientes": len(carteira),
+                        "em_dia": sum(1 for c in carteira if c["em_dia"]),
+                        "com_pendencia": sum(
+                            1 for c in carteira if not c["em_dia"]),
+                    }})
+
+
+@app.post("/api/contabilidade/documentos")
+def contabilidade_registrar_documento():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono", "membro")
+    if erro_papel:
+        return erro_papel
+    dados = request.get_json(silent=True) or {}
+    cliente = _cliente_do_escritorio(sessao, dados.get("cliente_id"))
+    if cliente is None:
+        return jsonify({"erro": "Cliente não encontrado."}), 404
+    competencia, problema = _competencia_do_pedido(dados)
+    if problema:
+        return problema
+    tipo_documento = _texto(dados, "tipo_documento", 2, 120)
+    if not tipo_documento:
+        return jsonify({"erro": "Informe o tipo de documento recebido."}), 400
+    recebido_em = dados.get("recebido_em")
+    if recebido_em is not None and not contabilidade.data_valida(recebido_em):
+        return jsonify({"erro": "Data de recebimento inválida."}), 400
+    from datetime import date as _date
+    documento_id = banco.registrar_documento_cliente(
+        sessao["empresa_id"], cliente["id"], competencia, tipo_documento,
+        _texto(dados, "observacao", 0, 300) or "",
+        recebido_em or _date.today().isoformat(), sessao["usuario_id"])
+    _auditar(sessao, "documento_cliente_recebido",
+             f"{cliente['nome']} · {tipo_documento} · {competencia}")
+    return jsonify({"ok": True, "documento_id": documento_id}), 201
+
+
+@app.delete("/api/contabilidade/documentos/<int:documento_id>")
+def contabilidade_excluir_documento(documento_id):
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono")
+    if erro_papel:
+        return erro_papel
+    if not banco.excluir_documento_cliente(sessao["empresa_id"],
+                                           documento_id):
+        return jsonify({"erro": "Documento não encontrado."}), 404
+    _auditar(sessao, "documento_cliente_excluido",
+             f"documento {documento_id}")
+    return jsonify({"ok": True})
+
+
+@app.get("/api/contabilidade/obrigacoes")
+def contabilidade_obrigacoes():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    competencia = request.args.get("competencia")
+    if competencia and not contabilidade.competencia_valida(competencia):
+        return jsonify({"erro": "Competência inválida. Use AAAA-MM."}), 400
+    cliente_id = request.args.get("cliente_id", type=int)
+    obrigacoes = contabilidade.enriquecer_obrigacoes(
+        banco.listar_obrigacoes(sessao["empresa_id"], competencia,
+                                cliente_id))
+    return jsonify({"obrigacoes": obrigacoes, "resumo": {
+        "pendentes": sum(1 for o in obrigacoes
+                         if o["status"] != "concluida"),
+        "atrasadas": sum(1 for o in obrigacoes
+                         if o["situacao"] == "atrasada"),
+        "vencem_hoje": sum(1 for o in obrigacoes
+                           if o["situacao"] == "vence_hoje"),
+    }})
+
+
+@app.post("/api/contabilidade/obrigacoes")
+def contabilidade_criar_obrigacao():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono", "membro")
+    if erro_papel:
+        return erro_papel
+    dados = request.get_json(silent=True) or {}
+    cliente = _cliente_do_escritorio(sessao, dados.get("cliente_id"))
+    if cliente is None:
+        return jsonify({"erro": "Cliente não encontrado."}), 404
+    titulo = _texto(dados, "titulo", 2, 160)
+    tipo = dados.get("tipo", "outra")
+    competencia, problema = _competencia_do_pedido(dados)
+    if problema:
+        return problema
+    if not titulo:
+        return jsonify({"erro": "Informe o título da obrigação."}), 400
+    if tipo not in banco.TIPOS_OBRIGACAO:
+        return jsonify({"erro": "Tipo de obrigação inválido."}), 400
+    if not contabilidade.data_valida(dados.get("vencimento")):
+        return jsonify({"erro": "Vencimento inválido. Use AAAA-MM-DD."}), 400
+    responsavel_id, problema = _responsavel_valido(
+        sessao, dados.get("responsavel_id"))
+    if problema:
+        return problema
+    obrigacao_id = banco.criar_obrigacao(
+        sessao["empresa_id"], cliente["id"], titulo, tipo, competencia,
+        dados["vencimento"], responsavel_id)
+    _auditar(sessao, "obrigacao_criada",
+             f"{cliente['nome']} · {titulo} · vence {dados['vencimento']}")
+    return jsonify({"ok": True, "obrigacao_id": obrigacao_id}), 201
+
+
+@app.patch("/api/contabilidade/obrigacoes/<int:obrigacao_id>")
+def contabilidade_atualizar_obrigacao(obrigacao_id):
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono", "membro")
+    if erro_papel:
+        return erro_papel
+    dados = request.get_json(silent=True) or {}
+    atualizacao = {}
+    if "status" in dados:
+        if dados["status"] not in ("pendente", "concluida"):
+            return jsonify({"erro": "Status inválido."}), 400
+        atualizacao["status"] = dados["status"]
+    if "titulo" in dados:
+        titulo = _texto(dados, "titulo", 2, 160)
+        if not titulo:
+            return jsonify({"erro": "Título inválido."}), 400
+        atualizacao["titulo"] = titulo
+    if "tipo" in dados:
+        if dados["tipo"] not in banco.TIPOS_OBRIGACAO:
+            return jsonify({"erro": "Tipo de obrigação inválido."}), 400
+        atualizacao["tipo"] = dados["tipo"]
+    if "vencimento" in dados:
+        if not contabilidade.data_valida(dados["vencimento"]):
+            return jsonify({"erro": "Vencimento inválido."}), 400
+        atualizacao["vencimento"] = dados["vencimento"]
+    if "competencia" in dados:
+        if not contabilidade.competencia_valida(dados["competencia"]):
+            return jsonify({"erro": "Competência inválida."}), 400
+        atualizacao["competencia"] = dados["competencia"]
+    if "responsavel_id" in dados:
+        responsavel_id, problema = _responsavel_valido(
+            sessao, dados.get("responsavel_id"))
+        if problema:
+            return problema
+        atualizacao["responsavel_id"] = responsavel_id
+    if not atualizacao:
+        return jsonify({"erro": "Nada para atualizar."}), 400
+    if not banco.atualizar_obrigacao(sessao["empresa_id"], obrigacao_id,
+                                     atualizacao):
+        return jsonify({"erro": "Obrigação não encontrada."}), 404
+    _auditar(sessao, "obrigacao_atualizada", f"obrigação {obrigacao_id}")
+    return jsonify({"ok": True})
+
+
+@app.delete("/api/contabilidade/obrigacoes/<int:obrigacao_id>")
+def contabilidade_excluir_obrigacao(obrigacao_id):
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono")
+    if erro_papel:
+        return erro_papel
+    if not banco.excluir_obrigacao(sessao["empresa_id"], obrigacao_id):
+        return jsonify({"erro": "Obrigação não encontrada."}), 404
+    _auditar(sessao, "obrigacao_excluida", f"obrigação {obrigacao_id}")
+    return jsonify({"ok": True})
+
+
+def _fechamento_do_cliente(sessao, cliente, competencia):
+    empresa_id = sessao["empresa_id"]
+    honorarios = banco.listar_honorarios(empresa_id, competencia,
+                                         cliente["id"])
+    return contabilidade.montar_fechamento(
+        cliente, competencia,
+        banco.listar_documentos_clientes(empresa_id, competencia,
+                                         cliente["id"]),
+        banco.listar_obrigacoes(empresa_id, competencia, cliente["id"]),
+        honorarios[0] if honorarios else None,
+        banco.listar_tarefas_contabeis(empresa_id, cliente["id"]),
+        banco.itens_fechamento_manuais(empresa_id, cliente["id"],
+                                       competencia))
+
+
+@app.get("/api/contabilidade/fechamento")
+def contabilidade_fechamento():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    cliente = _cliente_do_escritorio(
+        sessao, request.args.get("cliente_id", type=int))
+    if cliente is None:
+        return jsonify({"erro": "Cliente não encontrado."}), 404
+    competencia, problema = _competencia_do_pedido()
+    if problema:
+        return problema
+    return jsonify({"fechamento": _fechamento_do_cliente(
+        sessao, cliente, competencia)})
+
+
+@app.put("/api/contabilidade/fechamento")
+def contabilidade_definir_fechamento():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono", "membro")
+    if erro_papel:
+        return erro_papel
+    dados = request.get_json(silent=True) or {}
+    cliente = _cliente_do_escritorio(sessao, dados.get("cliente_id"))
+    if cliente is None:
+        return jsonify({"erro": "Cliente não encontrado."}), 404
+    competencia, problema = _competencia_do_pedido(dados)
+    if problema:
+        return problema
+    item = dados.get("item")
+    if item not in banco.ITENS_FECHAMENTO_MANUAIS:
+        return jsonify({"erro": "Item de fechamento inválido. Itens "
+                                "automáticos vêm dos registros reais."}), 400
+    if not isinstance(dados.get("concluido"), bool):
+        return jsonify({"erro": "Informe se o item está concluído."}), 400
+    banco.definir_item_fechamento(
+        sessao["empresa_id"], cliente["id"], competencia, item,
+        dados["concluido"], sessao["usuario_id"])
+    _auditar(sessao, "fechamento_item_alterado",
+             f"{cliente['nome']} · {competencia} · {item}: "
+             f"{'concluído' if dados['concluido'] else 'pendente'}")
+    return jsonify({"fechamento": _fechamento_do_cliente(
+        sessao, cliente, competencia)})
+
+
+@app.get("/api/contabilidade/honorarios")
+def contabilidade_honorarios():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    competencia = request.args.get("competencia")
+    if competencia and not contabilidade.competencia_valida(competencia):
+        return jsonify({"erro": "Competência inválida. Use AAAA-MM."}), 400
+    honorarios = contabilidade.enriquecer_honorarios(
+        banco.listar_honorarios(
+            sessao["empresa_id"], competencia,
+            request.args.get("cliente_id", type=int)))
+    return jsonify({"honorarios": honorarios,
+                    "resumo": contabilidade.resumo_honorarios(honorarios)})
+
+
+@app.post("/api/contabilidade/honorarios/gerar")
+def contabilidade_gerar_honorarios():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono", "membro")
+    if erro_papel:
+        return erro_papel
+    competencia, problema = _competencia_do_pedido(
+        request.get_json(silent=True) or {})
+    if problema:
+        return problema
+    criados = banco.gerar_honorarios_competencia(
+        sessao["empresa_id"], competencia,
+        contabilidade.vencimento_honorario)
+    _auditar(sessao, "honorarios_gerados",
+             f"{competencia} · {criados} cobrança(s)")
+    honorarios = contabilidade.enriquecer_honorarios(
+        banco.listar_honorarios(sessao["empresa_id"], competencia))
+    return jsonify({"criados": criados, "honorarios": honorarios,
+                    "resumo": contabilidade.resumo_honorarios(honorarios)})
+
+
+@app.post("/api/contabilidade/honorarios")
+def contabilidade_criar_honorario():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono", "membro")
+    if erro_papel:
+        return erro_papel
+    dados = request.get_json(silent=True) or {}
+    cliente = _cliente_do_escritorio(sessao, dados.get("cliente_id"))
+    if cliente is None:
+        return jsonify({"erro": "Cliente não encontrado."}), 404
+    competencia, problema = _competencia_do_pedido(dados)
+    if problema:
+        return problema
+    valor = _numero_positivo(dados, "valor")
+    if valor is None:
+        return jsonify({"erro": "Valor do honorário inválido."}), 400
+    vencimento = dados.get("vencimento") or contabilidade.vencimento_honorario(
+        competencia, cliente["dia_vencimento_honorario"])
+    if not contabilidade.data_valida(vencimento):
+        return jsonify({"erro": "Vencimento inválido."}), 400
+    if not banco.criar_honorario(sessao["empresa_id"], cliente["id"],
+                                 competencia, round(valor, 2), vencimento):
+        return jsonify({"erro": "Honorário já pago nesta competência; "
+                                "não alterei o valor."}), 409
+    _auditar(sessao, "honorario_registrado",
+             f"{cliente['nome']} · {competencia}")
+    return jsonify({"ok": True}), 201
+
+
+@app.patch("/api/contabilidade/honorarios/<int:honorario_id>")
+def contabilidade_atualizar_honorario(honorario_id):
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono", "membro")
+    if erro_papel:
+        return erro_papel
+    dados = request.get_json(silent=True) or {}
+    atualizacao = {}
+    if "pago" in dados:
+        if not isinstance(dados["pago"], bool):
+            return jsonify({"erro": "Informe se o honorário foi pago."}), 400
+        atualizacao["pago"] = dados["pago"]
+        if dados.get("pago_em") is not None:
+            if not contabilidade.data_valida(dados["pago_em"]):
+                return jsonify({"erro": "Data de pagamento inválida."}), 400
+            atualizacao["pago_em"] = dados["pago_em"]
+    if "valor" in dados:
+        valor = _numero_positivo(dados, "valor")
+        if valor is None:
+            return jsonify({"erro": "Valor inválido."}), 400
+        atualizacao["valor"] = round(valor, 2)
+    if "vencimento" in dados:
+        if not contabilidade.data_valida(dados["vencimento"]):
+            return jsonify({"erro": "Vencimento inválido."}), 400
+        atualizacao["vencimento"] = dados["vencimento"]
+    if "forma_pagamento" in dados:
+        forma = _texto(dados, "forma_pagamento", 0, 60)
+        if forma is None:
+            return jsonify({"erro": "Forma de pagamento inválida."}), 400
+        atualizacao["forma_pagamento"] = forma
+    if not atualizacao:
+        return jsonify({"erro": "Nada para atualizar."}), 400
+    if not banco.atualizar_honorario(sessao["empresa_id"], honorario_id,
+                                     atualizacao):
+        return jsonify({"erro": "Honorário não encontrado."}), 404
+    _auditar(sessao, "honorario_atualizado", f"honorário {honorario_id}")
+    return jsonify({"ok": True})
+
+
+@app.delete("/api/contabilidade/honorarios/<int:honorario_id>")
+def contabilidade_excluir_honorario(honorario_id):
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono")
+    if erro_papel:
+        return erro_papel
+    if not banco.excluir_honorario(sessao["empresa_id"], honorario_id):
+        return jsonify({"erro": "Honorário não encontrado."}), 404
+    _auditar(sessao, "honorario_excluido", f"honorário {honorario_id}")
+    return jsonify({"ok": True})
+
+
+@app.get("/api/contabilidade/tarefas")
+def contabilidade_tarefas():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    tarefas = contabilidade.enriquecer_tarefas(
+        banco.listar_tarefas_contabeis(
+            sessao["empresa_id"],
+            request.args.get("cliente_id", type=int),
+            somente_abertas=request.args.get("abertas") == "1"))
+    return jsonify({"tarefas": tarefas, "resumo": {
+        "abertas": sum(1 for t in tarefas if t["status"] == "aberta"),
+        "atrasadas": sum(1 for t in tarefas
+                         if t["situacao"] == "atrasada"),
+    }})
+
+
+@app.post("/api/contabilidade/tarefas")
+def contabilidade_criar_tarefa():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono", "membro")
+    if erro_papel:
+        return erro_papel
+    dados = request.get_json(silent=True) or {}
+    cliente = _cliente_do_escritorio(sessao, dados.get("cliente_id"))
+    if cliente is None:
+        return jsonify({"erro": "Cliente não encontrado."}), 404
+    titulo = _texto(dados, "titulo", 2, 200)
+    if not titulo:
+        return jsonify({"erro": "Informe o título da tarefa."}), 400
+    if not contabilidade.data_valida(dados.get("prazo")):
+        return jsonify({"erro": "Prazo inválido. Use AAAA-MM-DD."}), 400
+    prioridade = dados.get("prioridade", "normal")
+    if prioridade not in banco.PRIORIDADES_TAREFA:
+        return jsonify({"erro": "Prioridade inválida."}), 400
+    responsavel_id, problema = _responsavel_valido(
+        sessao, dados.get("responsavel_id"))
+    if problema:
+        return problema
+    tarefa_id = banco.criar_tarefa_contabil(
+        sessao["empresa_id"], cliente["id"], titulo, dados["prazo"],
+        responsavel_id, prioridade, sessao["usuario_id"])
+    _auditar(sessao, "tarefa_contabil_criada",
+             f"{cliente['nome']} · {titulo}")
+    return jsonify({"ok": True, "tarefa_id": tarefa_id}), 201
+
+
+@app.patch("/api/contabilidade/tarefas/<int:tarefa_id>")
+def contabilidade_atualizar_tarefa(tarefa_id):
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono", "membro")
+    if erro_papel:
+        return erro_papel
+    dados = request.get_json(silent=True) or {}
+    atualizacao = {}
+    if "status" in dados:
+        if dados["status"] not in ("aberta", "concluida"):
+            return jsonify({"erro": "Status inválido."}), 400
+        atualizacao["status"] = dados["status"]
+    if "titulo" in dados:
+        titulo = _texto(dados, "titulo", 2, 200)
+        if not titulo:
+            return jsonify({"erro": "Título inválido."}), 400
+        atualizacao["titulo"] = titulo
+    if "prazo" in dados:
+        if not contabilidade.data_valida(dados["prazo"]):
+            return jsonify({"erro": "Prazo inválido."}), 400
+        atualizacao["prazo"] = dados["prazo"]
+    if "prioridade" in dados:
+        if dados["prioridade"] not in banco.PRIORIDADES_TAREFA:
+            return jsonify({"erro": "Prioridade inválida."}), 400
+        atualizacao["prioridade"] = dados["prioridade"]
+    if "responsavel_id" in dados:
+        responsavel_id, problema = _responsavel_valido(
+            sessao, dados.get("responsavel_id"))
+        if problema:
+            return problema
+        atualizacao["responsavel_id"] = responsavel_id
+    if not atualizacao:
+        return jsonify({"erro": "Nada para atualizar."}), 400
+    if not banco.atualizar_tarefa_contabil(sessao["empresa_id"], tarefa_id,
+                                           atualizacao):
+        return jsonify({"erro": "Tarefa não encontrada."}), 404
+    _auditar(sessao, "tarefa_contabil_atualizada", f"tarefa {tarefa_id}")
+    return jsonify({"ok": True})
+
+
+@app.delete("/api/contabilidade/tarefas/<int:tarefa_id>")
+def contabilidade_excluir_tarefa(tarefa_id):
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono")
+    if erro_papel:
+        return erro_papel
+    if not banco.excluir_tarefa_contabil(sessao["empresa_id"], tarefa_id):
+        return jsonify({"erro": "Tarefa não encontrada."}), 404
+    _auditar(sessao, "tarefa_contabil_excluida", f"tarefa {tarefa_id}")
+    return jsonify({"ok": True})
+
+
+@app.post("/api/contabilidade/relatorio-cliente")
+def contabilidade_relatorio_cliente():
+    """PDF mensal com a identidade do escritório para enviar ao cliente."""
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    dados = request.get_json(silent=True) or {}
+    cliente = _cliente_do_escritorio(sessao, dados.get("cliente_id"))
+    if cliente is None:
+        return jsonify({"erro": "Cliente não encontrado."}), 404
+    competencia, problema = _competencia_do_pedido(dados)
+    if problema:
+        return problema
+    empresa_id = sessao["empresa_id"]
+    honorarios = contabilidade.enriquecer_honorarios(
+        banco.listar_honorarios(empresa_id, competencia, cliente["id"]))
+    resultado = dados.get("resultado")
+    if resultado is not None and not isinstance(resultado, dict):
+        return jsonify({"erro": "Resultado do dashboard inválido."}), 400
+    try:
+        pdf = gerar_pdf_cliente(
+            sessao["empresa_nome"], cliente, competencia,
+            _fechamento_do_cliente(sessao, cliente, competencia),
+            contabilidade.enriquecer_obrigacoes(
+                banco.listar_obrigacoes(empresa_id, competencia,
+                                        cliente["id"])),
+            honorarios[0] if honorarios else None,
+            resultado)
+    except Exception:
+        logger.exception("Falha inesperada ao gerar relatório do cliente")
+        return jsonify({"erro": "Algo deu errado ao gerar o PDF. "
+                                "Tente novamente."}), 500
+    _auditar(sessao, "relatorio_cliente_gerado",
+             f"{cliente['nome']} · {competencia}")
+    return Response(pdf, mimetype="application/pdf", headers={
+        "Content-Disposition":
+            f"attachment; filename=relatorio-{competencia}.pdf",
+    })
+
 
 @app.errorhandler(413)
 def arquivo_grande(_erro):

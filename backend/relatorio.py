@@ -254,3 +254,131 @@ def gerar_pdf(resultado):
 
     documento.build(elementos)
     return buffer.getvalue()
+
+
+def _tabela_simples(estilos, cabecalho, linhas, larguras):
+    dados = [[Paragraph(_texto(coluna), estilos["celula_cabecalho"])
+              for coluna in cabecalho]]
+    for linha in linhas:
+        dados.append([Paragraph(_texto(valor, 200), estilos["celula"])
+                      for valor in linha])
+    tabela = Table(dados, colWidths=larguras, repeatRows=1)
+    tabela.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), MARINHO),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, FUNDO]),
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#c9d6ea")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ("LEFTPADDING", (0, 0), (-1, -1), 7),
+    ]))
+    return tabela
+
+
+def _data_br(valor):
+    texto = str(valor or "")[:10]
+    partes = texto.split("-")
+    if len(partes) == 3:
+        return f"{partes[2]}/{partes[1]}/{partes[0]}"
+    return texto
+
+
+def gerar_pdf_cliente(escritorio, cliente, competencia, fechamento,
+                      obrigacoes, honorario, resultado=None):
+    """Relatório mensal para o escritório enviar ao cliente atendido.
+
+    Leva a identidade do escritório no cabeçalho e só os registros
+    reais daquele cliente na competência: fechamento, obrigações,
+    honorário e, se houver, os indicadores do dashboard gerado.
+    """
+    estilos = _estilos()
+    buffer = io.BytesIO()
+    documento = SimpleDocTemplate(
+        buffer, pagesize=A4,
+        leftMargin=1.8 * cm, rightMargin=1.8 * cm,
+        topMargin=1.8 * cm, bottomMargin=1.8 * cm,
+        title=f"Relatório mensal — {cliente.get('nome', '')}",
+        author=str(escritorio)[:80])
+    ano, mes = competencia.split("-")
+    elementos = [
+        Paragraph(_texto(escritorio), estilos["titulo"]),
+        Paragraph("Relatório mensal de contabilidade", estilos["subtitulo"]),
+        Paragraph(
+            f"Cliente: <b>{_texto(cliente.get('nome', ''))}</b> · "
+            f"Competência: {mes}/{ano} · "
+            f"Gerado em {date.today().strftime('%d/%m/%Y')}",
+            estilos["subtitulo"]),
+        Spacer(1, 0.35 * cm),
+    ]
+    if cliente.get("regime"):
+        elementos.append(Paragraph(
+            f"Regime tributário: {_texto(cliente['regime'])}",
+            estilos["subtitulo"]))
+
+    elementos.append(Paragraph(
+        f"Fechamento do mês — {fechamento['percentual']}% concluído",
+        estilos["secao"]))
+    elementos.append(_tabela_simples(
+        estilos, ["Item", "Situação", "Detalhe"],
+        [[item["rotulo"],
+          "Concluído" if item["concluido"] else "Pendente",
+          item.get("detalhe", "")]
+         for item in fechamento["itens"]],
+        [6 * cm, 3.5 * cm, 7.5 * cm]))
+
+    elementos.append(Paragraph("Obrigações da competência",
+                               estilos["secao"]))
+    if obrigacoes:
+        situacoes = {"concluida": "Concluída", "atrasada": "Atrasada",
+                     "vence_hoje": "Vence hoje", "em_dia": "Em dia"}
+        elementos.append(_tabela_simples(
+            estilos, ["Obrigação", "Tipo", "Vencimento", "Situação"],
+            [[o["titulo"], o["tipo"], _data_br(o["vencimento"]),
+              situacoes.get(o.get("situacao"), o["status"])]
+             for o in obrigacoes],
+            [7 * cm, 3.5 * cm, 3.5 * cm, 3 * cm]))
+    else:
+        elementos.append(Paragraph(
+            "Nenhuma obrigação cadastrada nesta competência.",
+            estilos["celula"]))
+
+    elementos.append(Paragraph("Honorários do escritório",
+                               estilos["secao"]))
+    if honorario:
+        situacoes = {"pago": "Pago", "atrasado": "Atrasado",
+                     "vence_hoje": "Vence hoje", "em_aberto": "Em aberto"}
+        elementos.append(_tabela_simples(
+            estilos, ["Valor", "Vencimento", "Situação"],
+            [[_formatar(honorario["valor"], "moeda"),
+              _data_br(honorario["vencimento"]),
+              situacoes.get(honorario.get("situacao"), "")]],
+            [6 * cm, 5.5 * cm, 5.5 * cm]))
+    else:
+        elementos.append(Paragraph(
+            "Honorário desta competência ainda não gerado.",
+            estilos["celula"]))
+
+    if isinstance(resultado, dict) and resultado.get("kpis"):
+        elementos.append(Paragraph(
+            "Indicadores da empresa no período", estilos["secao"]))
+        elementos.append(_tabela_simples(
+            estilos, ["Indicador", "Valor"],
+            [[kpi.get("rotulo", ""),
+              _formatar(kpi.get("valor"), kpi.get("formato"))]
+             for kpi in resultado["kpis"][:MAX_KPIS]
+             if isinstance(kpi, dict)],
+            [9 * cm, 8 * cm]))
+        saude = resultado.get("saude") or {}
+        if saude.get("nota") is not None:
+            elementos.append(Paragraph(
+                f"Saúde financeira: <b>{str(saude['nota']).replace('.', ',')}"
+                f" de 10</b> — {_texto(saude.get('leitura', ''), 200)}",
+                estilos["celula"]))
+
+    elementos.append(Spacer(1, 0.7 * cm))
+    elementos.append(Paragraph(
+        f"Relatório preparado por {_texto(escritorio)} com o Aurimetrics, "
+        "a partir dos registros do escritório.",
+        estilos["rodape"]))
+    documento.build(elementos)
+    return buffer.getvalue()

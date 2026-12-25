@@ -166,6 +166,100 @@ def inicializar():
                 ON usuarios (empresa_id, ativo);
             CREATE INDEX IF NOT EXISTS idx_convites_empresa
                 ON convites (empresa_id, usado_em);
+            -- Contabilidade terceirizada: o escritório (empresa da
+            -- sessão) atende várias empresas clientes.
+            CREATE TABLE IF NOT EXISTS clientes_contabeis (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                empresa_id INTEGER NOT NULL REFERENCES empresas(id),
+                nome TEXT NOT NULL,
+                documento TEXT NOT NULL DEFAULT '',
+                contato_email TEXT NOT NULL DEFAULT '',
+                regime TEXT NOT NULL DEFAULT '',
+                honorario_mensal REAL NOT NULL DEFAULT 0,
+                dia_vencimento_honorario INTEGER NOT NULL DEFAULT 10,
+                documentos_esperados TEXT NOT NULL DEFAULT '',
+                ativo INTEGER NOT NULL DEFAULT 1,
+                criado_em TEXT NOT NULL,
+                atualizado_em TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_clientes_contabeis_empresa
+                ON clientes_contabeis (empresa_id, ativo);
+            CREATE TABLE IF NOT EXISTS documentos_clientes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                empresa_id INTEGER NOT NULL REFERENCES empresas(id),
+                cliente_id INTEGER NOT NULL
+                    REFERENCES clientes_contabeis(id),
+                competencia TEXT NOT NULL,
+                tipo_documento TEXT NOT NULL,
+                observacao TEXT NOT NULL DEFAULT '',
+                recebido_em TEXT NOT NULL,
+                registrado_por INTEGER REFERENCES usuarios(id),
+                criado_em TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_documentos_cliente
+                ON documentos_clientes (empresa_id, cliente_id, competencia);
+            CREATE TABLE IF NOT EXISTS obrigacoes_contabeis (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                empresa_id INTEGER NOT NULL REFERENCES empresas(id),
+                cliente_id INTEGER NOT NULL
+                    REFERENCES clientes_contabeis(id),
+                titulo TEXT NOT NULL,
+                tipo TEXT NOT NULL DEFAULT 'outra',
+                competencia TEXT NOT NULL,
+                vencimento TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pendente',
+                responsavel_id INTEGER REFERENCES usuarios(id),
+                concluida_em TEXT,
+                criado_em TEXT NOT NULL,
+                atualizado_em TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_obrigacoes_empresa
+                ON obrigacoes_contabeis (empresa_id, status, vencimento);
+            CREATE TABLE IF NOT EXISTS fechamento_itens (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                empresa_id INTEGER NOT NULL REFERENCES empresas(id),
+                cliente_id INTEGER NOT NULL
+                    REFERENCES clientes_contabeis(id),
+                competencia TEXT NOT NULL,
+                item TEXT NOT NULL,
+                concluido INTEGER NOT NULL DEFAULT 0,
+                concluido_por INTEGER REFERENCES usuarios(id),
+                concluido_em TEXT,
+                UNIQUE (cliente_id, competencia, item)
+            );
+            CREATE TABLE IF NOT EXISTS honorarios_contabeis (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                empresa_id INTEGER NOT NULL REFERENCES empresas(id),
+                cliente_id INTEGER NOT NULL
+                    REFERENCES clientes_contabeis(id),
+                competencia TEXT NOT NULL,
+                valor REAL NOT NULL,
+                vencimento TEXT NOT NULL,
+                pago_em TEXT,
+                forma_pagamento TEXT NOT NULL DEFAULT '',
+                criado_em TEXT NOT NULL,
+                atualizado_em TEXT NOT NULL,
+                UNIQUE (cliente_id, competencia)
+            );
+            CREATE INDEX IF NOT EXISTS idx_honorarios_empresa
+                ON honorarios_contabeis (empresa_id, competencia);
+            CREATE TABLE IF NOT EXISTS tarefas_contabeis (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                empresa_id INTEGER NOT NULL REFERENCES empresas(id),
+                cliente_id INTEGER NOT NULL
+                    REFERENCES clientes_contabeis(id),
+                titulo TEXT NOT NULL,
+                responsavel_id INTEGER REFERENCES usuarios(id),
+                prazo TEXT NOT NULL,
+                prioridade TEXT NOT NULL DEFAULT 'normal',
+                status TEXT NOT NULL DEFAULT 'aberta',
+                criada_por INTEGER REFERENCES usuarios(id),
+                concluida_em TEXT,
+                criado_em TEXT NOT NULL,
+                atualizado_em TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_tarefas_empresa
+                ON tarefas_contabeis (empresa_id, status, prazo);
             """
         )
         # Bancos criados antes dos papéis: acrescenta as colunas que
@@ -736,3 +830,409 @@ def listar_auditoria(empresa_id, limite=100):
             (empresa_id, limite),
         ).fetchall()
     return [dict(linha) for linha in linhas]
+
+
+# ---------- Contabilidade terceirizada ----------
+# O escritório é a empresa da sessão; cada cliente atendido é um
+# registro próprio. Toda consulta filtra por empresa_id: um escritório
+# nunca enxerga a carteira do outro.
+
+TIPOS_OBRIGACAO = ("imposto", "folha", "fechamento", "declaracao", "outra")
+PRIORIDADES_TAREFA = ("baixa", "normal", "alta")
+# Checklist manual do fechamento mensal de cada cliente. Documentos,
+# obrigações, honorário e tarefas entram como itens automáticos,
+# calculados dos registros reais (ver contabilidade.py).
+ITENS_FECHAMENTO_MANUAIS = (
+    "lancamentos_conferidos",
+    "impostos_calculados",
+    "folha_fechada",
+    "relatorios_enviados",
+)
+
+
+def criar_cliente_contabil(empresa_id, dados):
+    agora = _iso(_agora())
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "INSERT INTO clientes_contabeis (empresa_id, nome, documento,"
+            " contato_email, regime, honorario_mensal,"
+            " dia_vencimento_honorario, documentos_esperados, ativo,"
+            " criado_em, atualizado_em)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+            (empresa_id, dados["nome"], dados.get("documento", ""),
+             dados.get("contato_email", ""), dados.get("regime", ""),
+             dados.get("honorario_mensal", 0),
+             dados.get("dia_vencimento_honorario", 10),
+             dados.get("documentos_esperados", ""), agora, agora),
+        )
+        return cursor.lastrowid
+
+
+def listar_clientes_contabeis(empresa_id, somente_ativos=True):
+    filtro = " AND ativo = 1" if somente_ativos else ""
+    with conectar() as conexao:
+        linhas = conexao.execute(
+            "SELECT * FROM clientes_contabeis"
+            f" WHERE empresa_id = ?{filtro} ORDER BY nome",
+            (empresa_id,),
+        ).fetchall()
+    return [dict(linha) for linha in linhas]
+
+
+def buscar_cliente_contabil(empresa_id, cliente_id):
+    with conectar() as conexao:
+        linha = conexao.execute(
+            "SELECT * FROM clientes_contabeis"
+            " WHERE id = ? AND empresa_id = ?",
+            (cliente_id, empresa_id),
+        ).fetchone()
+    return dict(linha) if linha else None
+
+
+def atualizar_cliente_contabil(empresa_id, cliente_id, dados):
+    campos = ("nome", "documento", "contato_email", "regime",
+              "honorario_mensal", "dia_vencimento_honorario",
+              "documentos_esperados", "ativo")
+    conjuntos = [f"{campo} = ?" for campo in campos if campo in dados]
+    if not conjuntos:
+        return False
+    valores = [dados[campo] for campo in campos if campo in dados]
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "UPDATE clientes_contabeis SET " + ", ".join(conjuntos)
+            + ", atualizado_em = ? WHERE id = ? AND empresa_id = ?",
+            (*valores, _iso(_agora()), cliente_id, empresa_id),
+        )
+        return cursor.rowcount > 0
+
+
+def excluir_cliente_contabil(empresa_id, cliente_id):
+    """Apaga o cliente e tudo dele, só dentro do próprio escritório."""
+    with conectar() as conexao:
+        existe = conexao.execute(
+            "SELECT id FROM clientes_contabeis"
+            " WHERE id = ? AND empresa_id = ?",
+            (cliente_id, empresa_id)).fetchone()
+        if existe is None:
+            return False
+        for tabela in ("documentos_clientes", "obrigacoes_contabeis",
+                       "fechamento_itens", "honorarios_contabeis",
+                       "tarefas_contabeis"):
+            conexao.execute(
+                f"DELETE FROM {tabela}"
+                " WHERE cliente_id = ? AND empresa_id = ?",
+                (cliente_id, empresa_id))
+        conexao.execute(
+            "DELETE FROM clientes_contabeis"
+            " WHERE id = ? AND empresa_id = ?",
+            (cliente_id, empresa_id))
+        return True
+
+
+def registrar_documento_cliente(empresa_id, cliente_id, competencia,
+                                tipo_documento, observacao, recebido_em,
+                                registrado_por):
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "INSERT INTO documentos_clientes (empresa_id, cliente_id,"
+            " competencia, tipo_documento, observacao, recebido_em,"
+            " registrado_por, criado_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (empresa_id, cliente_id, competencia, tipo_documento,
+             observacao, recebido_em, registrado_por, _iso(_agora())),
+        )
+        return cursor.lastrowid
+
+
+def listar_documentos_clientes(empresa_id, competencia=None,
+                               cliente_id=None):
+    condicoes = ["d.empresa_id = ?"]
+    valores = [empresa_id]
+    if competencia:
+        condicoes.append("d.competencia = ?")
+        valores.append(competencia)
+    if cliente_id:
+        condicoes.append("d.cliente_id = ?")
+        valores.append(cliente_id)
+    with conectar() as conexao:
+        linhas = conexao.execute(
+            "SELECT d.*, c.nome AS cliente_nome, u.nome AS registrado_por_nome"
+            " FROM documentos_clientes d"
+            " JOIN clientes_contabeis c ON c.id = d.cliente_id"
+            " LEFT JOIN usuarios u ON u.id = d.registrado_por"
+            " WHERE " + " AND ".join(condicoes)
+            + " ORDER BY d.recebido_em DESC, d.id DESC",
+            valores,
+        ).fetchall()
+    return [dict(linha) for linha in linhas]
+
+
+def excluir_documento_cliente(empresa_id, documento_id):
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "DELETE FROM documentos_clientes"
+            " WHERE id = ? AND empresa_id = ?",
+            (documento_id, empresa_id))
+        return cursor.rowcount > 0
+
+
+def criar_obrigacao(empresa_id, cliente_id, titulo, tipo, competencia,
+                    vencimento, responsavel_id=None):
+    agora = _iso(_agora())
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "INSERT INTO obrigacoes_contabeis (empresa_id, cliente_id,"
+            " titulo, tipo, competencia, vencimento, status,"
+            " responsavel_id, criado_em, atualizado_em)"
+            " VALUES (?, ?, ?, ?, ?, ?, 'pendente', ?, ?, ?)",
+            (empresa_id, cliente_id, titulo, tipo, competencia,
+             vencimento, responsavel_id, agora, agora),
+        )
+        return cursor.lastrowid
+
+
+def listar_obrigacoes(empresa_id, competencia=None, cliente_id=None):
+    condicoes = ["o.empresa_id = ?"]
+    valores = [empresa_id]
+    if competencia:
+        condicoes.append("o.competencia = ?")
+        valores.append(competencia)
+    if cliente_id:
+        condicoes.append("o.cliente_id = ?")
+        valores.append(cliente_id)
+    with conectar() as conexao:
+        linhas = conexao.execute(
+            "SELECT o.*, c.nome AS cliente_nome, u.nome AS responsavel_nome"
+            " FROM obrigacoes_contabeis o"
+            " JOIN clientes_contabeis c ON c.id = o.cliente_id"
+            " LEFT JOIN usuarios u ON u.id = o.responsavel_id"
+            " WHERE " + " AND ".join(condicoes)
+            + " ORDER BY o.status = 'concluida', o.vencimento, o.id",
+            valores,
+        ).fetchall()
+    return [dict(linha) for linha in linhas]
+
+
+def atualizar_obrigacao(empresa_id, obrigacao_id, dados):
+    conjuntos, valores = [], []
+    for campo in ("titulo", "tipo", "competencia", "vencimento",
+                  "responsavel_id"):
+        if campo in dados:
+            conjuntos.append(f"{campo} = ?")
+            valores.append(dados[campo])
+    if "status" in dados:
+        conjuntos.append("status = ?")
+        valores.append(dados["status"])
+        conjuntos.append("concluida_em = ?")
+        valores.append(_iso(_agora()) if dados["status"] == "concluida"
+                       else None)
+    if not conjuntos:
+        return False
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "UPDATE obrigacoes_contabeis SET " + ", ".join(conjuntos)
+            + ", atualizado_em = ? WHERE id = ? AND empresa_id = ?",
+            (*valores, _iso(_agora()), obrigacao_id, empresa_id))
+        return cursor.rowcount > 0
+
+
+def excluir_obrigacao(empresa_id, obrigacao_id):
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "DELETE FROM obrigacoes_contabeis"
+            " WHERE id = ? AND empresa_id = ?",
+            (obrigacao_id, empresa_id))
+        return cursor.rowcount > 0
+
+
+def itens_fechamento_manuais(empresa_id, cliente_id, competencia):
+    with conectar() as conexao:
+        linhas = conexao.execute(
+            "SELECT item, concluido, concluido_em FROM fechamento_itens"
+            " WHERE empresa_id = ? AND cliente_id = ? AND competencia = ?",
+            (empresa_id, cliente_id, competencia)).fetchall()
+    return {linha["item"]: dict(linha) for linha in linhas}
+
+
+def definir_item_fechamento(empresa_id, cliente_id, competencia, item,
+                            concluido, usuario_id):
+    agora = _iso(_agora())
+    with conectar() as conexao:
+        conexao.execute(
+            "INSERT INTO fechamento_itens (empresa_id, cliente_id,"
+            " competencia, item, concluido, concluido_por, concluido_em)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT(cliente_id, competencia, item) DO UPDATE SET"
+            " concluido = excluded.concluido,"
+            " concluido_por = excluded.concluido_por,"
+            " concluido_em = excluded.concluido_em",
+            (empresa_id, cliente_id, competencia, item,
+             1 if concluido else 0, usuario_id if concluido else None,
+             agora if concluido else None),
+        )
+    return True
+
+
+def gerar_honorarios_competencia(empresa_id, competencia, vencimento_de):
+    """Cria a cobrança do mês para quem tem honorário mensal definido.
+
+    Quem já tem cobrança na competência não é duplicado. Devolve
+    quantas cobranças foram criadas.
+    """
+    criados = 0
+    agora = _iso(_agora())
+    with conectar() as conexao:
+        clientes = conexao.execute(
+            "SELECT id, honorario_mensal, dia_vencimento_honorario"
+            " FROM clientes_contabeis"
+            " WHERE empresa_id = ? AND ativo = 1 AND honorario_mensal > 0",
+            (empresa_id,)).fetchall()
+        for cliente in clientes:
+            cursor = conexao.execute(
+                "INSERT OR IGNORE INTO honorarios_contabeis"
+                " (empresa_id, cliente_id, competencia, valor, vencimento,"
+                " criado_em, atualizado_em) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (empresa_id, cliente["id"], competencia,
+                 cliente["honorario_mensal"],
+                 vencimento_de(competencia,
+                               cliente["dia_vencimento_honorario"]),
+                 agora, agora),
+            )
+            criados += cursor.rowcount
+    return criados
+
+
+def criar_honorario(empresa_id, cliente_id, competencia, valor, vencimento):
+    agora = _iso(_agora())
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "INSERT INTO honorarios_contabeis (empresa_id, cliente_id,"
+            " competencia, valor, vencimento, criado_em, atualizado_em)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT(cliente_id, competencia) DO UPDATE SET"
+            " valor = excluded.valor, vencimento = excluded.vencimento,"
+            " atualizado_em = excluded.atualizado_em"
+            " WHERE honorarios_contabeis.pago_em IS NULL",
+            (empresa_id, cliente_id, competencia, valor, vencimento,
+             agora, agora),
+        )
+        return cursor.rowcount > 0
+
+
+def listar_honorarios(empresa_id, competencia=None, cliente_id=None):
+    condicoes = ["h.empresa_id = ?"]
+    valores = [empresa_id]
+    if competencia:
+        condicoes.append("h.competencia = ?")
+        valores.append(competencia)
+    if cliente_id:
+        condicoes.append("h.cliente_id = ?")
+        valores.append(cliente_id)
+    with conectar() as conexao:
+        linhas = conexao.execute(
+            "SELECT h.*, c.nome AS cliente_nome"
+            " FROM honorarios_contabeis h"
+            " JOIN clientes_contabeis c ON c.id = h.cliente_id"
+            " WHERE " + " AND ".join(condicoes)
+            + " ORDER BY h.pago_em IS NOT NULL, h.vencimento, c.nome",
+            valores,
+        ).fetchall()
+    return [dict(linha) for linha in linhas]
+
+
+def atualizar_honorario(empresa_id, honorario_id, dados):
+    conjuntos, valores = [], []
+    for campo in ("valor", "vencimento", "forma_pagamento"):
+        if campo in dados:
+            conjuntos.append(f"{campo} = ?")
+            valores.append(dados[campo])
+    if "pago" in dados:
+        conjuntos.append("pago_em = ?")
+        valores.append(dados.get("pago_em") or _iso(_agora())
+                       if dados["pago"] else None)
+    if not conjuntos:
+        return False
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "UPDATE honorarios_contabeis SET " + ", ".join(conjuntos)
+            + ", atualizado_em = ? WHERE id = ? AND empresa_id = ?",
+            (*valores, _iso(_agora()), honorario_id, empresa_id))
+        return cursor.rowcount > 0
+
+
+def excluir_honorario(empresa_id, honorario_id):
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "DELETE FROM honorarios_contabeis"
+            " WHERE id = ? AND empresa_id = ?",
+            (honorario_id, empresa_id))
+        return cursor.rowcount > 0
+
+
+def criar_tarefa_contabil(empresa_id, cliente_id, titulo, prazo,
+                          responsavel_id, prioridade, criada_por):
+    agora = _iso(_agora())
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "INSERT INTO tarefas_contabeis (empresa_id, cliente_id, titulo,"
+            " responsavel_id, prazo, prioridade, status, criada_por,"
+            " criado_em, atualizado_em)"
+            " VALUES (?, ?, ?, ?, ?, ?, 'aberta', ?, ?, ?)",
+            (empresa_id, cliente_id, titulo, responsavel_id, prazo,
+             prioridade, criada_por, agora, agora),
+        )
+        return cursor.lastrowid
+
+
+def listar_tarefas_contabeis(empresa_id, cliente_id=None,
+                             somente_abertas=False):
+    condicoes = ["t.empresa_id = ?"]
+    valores = [empresa_id]
+    if cliente_id:
+        condicoes.append("t.cliente_id = ?")
+        valores.append(cliente_id)
+    if somente_abertas:
+        condicoes.append("t.status = 'aberta'")
+    with conectar() as conexao:
+        linhas = conexao.execute(
+            "SELECT t.*, c.nome AS cliente_nome, u.nome AS responsavel_nome"
+            " FROM tarefas_contabeis t"
+            " JOIN clientes_contabeis c ON c.id = t.cliente_id"
+            " LEFT JOIN usuarios u ON u.id = t.responsavel_id"
+            " WHERE " + " AND ".join(condicoes)
+            + " ORDER BY t.status = 'concluida', t.prazo,"
+            " CASE t.prioridade WHEN 'alta' THEN 0 WHEN 'normal' THEN 1"
+            " ELSE 2 END, t.id",
+            valores,
+        ).fetchall()
+    return [dict(linha) for linha in linhas]
+
+
+def atualizar_tarefa_contabil(empresa_id, tarefa_id, dados):
+    conjuntos, valores = [], []
+    for campo in ("titulo", "prazo", "prioridade", "responsavel_id"):
+        if campo in dados:
+            conjuntos.append(f"{campo} = ?")
+            valores.append(dados[campo])
+    if "status" in dados:
+        conjuntos.append("status = ?")
+        valores.append(dados["status"])
+        conjuntos.append("concluida_em = ?")
+        valores.append(_iso(_agora()) if dados["status"] == "concluida"
+                       else None)
+    if not conjuntos:
+        return False
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "UPDATE tarefas_contabeis SET " + ", ".join(conjuntos)
+            + ", atualizado_em = ? WHERE id = ? AND empresa_id = ?",
+            (*valores, _iso(_agora()), tarefa_id, empresa_id))
+        return cursor.rowcount > 0
+
+
+def excluir_tarefa_contabil(empresa_id, tarefa_id):
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "DELETE FROM tarefas_contabeis"
+            " WHERE id = ? AND empresa_id = ?",
+            (tarefa_id, empresa_id))
+        return cursor.rowcount > 0

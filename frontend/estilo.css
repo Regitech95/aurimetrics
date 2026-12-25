@@ -314,3 +314,28 @@ tbody tr:hover { background: rgba(77, 178, 255, 0.06); }
 .analise-valor { color: var(--dourado); font-size: 1.08rem; }
 .analise-detalhe { flex-basis: 100%; color: var(--texto-suave); font-size: 0.86rem; }
 .analise-aviso { color: var(--ceu); font-size: 0.88rem; margin-top: 10px; }
+
+/* Saúde financeira, qualidade da planilha e simulador */
+.saude, .qualidade, .simulador {
+  background: var(--fundo-painel); border: 1px solid var(--borda);
+  border-radius: var(--raio); padding: 18px; margin-bottom: 18px;
+}
+.saude { border-top: 3px solid var(--sucesso); }
+.qualidade { border-top: 3px solid var(--ceu); }
+.simulador { border-top: 3px solid var(--dourado); }
+.saude h3, .qualidade h3, .simulador h3 { font-size: 1.05rem; margin-bottom: 8px; }
+.saude-nota { font-size: 2.2rem; font-weight: 800; color: var(--dourado); }
+.saude-leitura { color: var(--texto-suave); margin-bottom: 12px; }
+.saude-motivo { padding: 6px 0; border-top: 1px solid var(--borda); font-size: 0.94rem; }
+.saude-motivo strong { color: var(--ceu); }
+.qualidade-resumo { color: var(--texto-suave); margin-bottom: 10px; }
+.qualidade-problema { padding: 8px 0; border-top: 1px solid var(--borda); }
+.qualidade-problema p { color: var(--texto-suave); font-size: 0.9rem; }
+.simulador-controles { display: flex; flex-wrap: wrap; gap: 16px; margin: 12px 0; }
+.simulador-controles .campo { flex: 1 1 220px; }
+.simulador-resultado { font-size: 1.05rem; }
+.simulador-resultado strong { color: var(--dourado); }
+.simulador-cenario { padding: 6px 0; border-top: 1px solid var(--borda); }
+.painel h3 { margin: 22px 0 10px; font-size: 1rem; }
+.conta-pendencia { color: var(--erro); }
+.conta-ok { color: var(--sucesso); }

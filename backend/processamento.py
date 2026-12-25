@@ -782,6 +782,10 @@ def processar(conteudo, nome_arquivo, modelo_id):
         raise ErroPlanilha("Modelo de relatório não reconhecido.")
     df = ler_planilha(conteudo, nome_arquivo)
     df = mapear_colunas(df, modelo_id)
+    # Qualidade sobre a planilha como veio, antes de o cálculo
+    # descartar linhas com data inválida e esconder o problema.
+    from decisoes import saude_financeira, simulador, validar_planilha
+    qualidade = validar_planilha(df.copy(), modelo_id)
     kpis, graficos, tabela = _CALCULADORES[modelo_id](df)
     comparacoes = [c for c in _comparacao_periodos(df, modelo_id) if c]
     from analises import gerar_analises
@@ -795,4 +799,7 @@ def processar(conteudo, nome_arquivo, modelo_id):
         "comparacao": comparacoes,
         "alertas": gerar_alertas(df, modelo_id),
         "analises": gerar_analises(df, modelo_id),
+        "qualidade": qualidade,
+        "saude": saude_financeira(df, modelo_id, qualidade),
+        "simulador": simulador(df, modelo_id),
     }

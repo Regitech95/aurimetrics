@@ -99,6 +99,7 @@
       <div class="acoes">
         <button id="btn-gerar" class="btn btn-principal" disabled>Gerar dashboard</button>
         <button id="btn-exemplo" class="btn btn-secundario" type="button">Usar planilha de exemplo</button>
+        <button id="btn-modelo-pronto" class="btn btn-secundario" type="button">Baixar planilha-modelo da área</button>
       </div>
       <div class="linha-form">
         <div class="campo">
@@ -126,9 +127,12 @@
           <button id="btn-tv" class="btn btn-secundario btn-pdf" type="button">Painel TV</button>
         </span>
       </div>
+      <div id="saude" class="saude" hidden></div>
+      <div id="qualidade" class="qualidade" hidden></div>
       <div id="alertas-resultado" class="alertas" hidden></div>
       <div id="comparacao" class="comparacao" hidden></div>
       <div id="kpis" class="kpis"></div>
+      <div id="simulador" class="simulador" hidden></div>
       <div id="analises" class="analises" hidden></div>
       <div id="graficos" class="graficos"></div>
       <div class="painel tabela-painel">
@@ -259,6 +263,116 @@
         <button id="btn-agendamento" class="btn btn-principal" type="submit">Salvar</button>
       </form>
       <p id="mensagem-agendamento" class="mensagem" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="painel" aria-labelledby="titulo-contabilidade">
+      <h2 id="titulo-contabilidade">Contabilidade terceirizada</h2>
+      <p class="acesso-ajuda">Para escritório que atende várias empresas:
+         carteira de clientes, documentos recebidos, obrigações e
+         vencimentos, fechamento mensal, honorários e tarefas da equipe.
+         Leitor só consulta; excluir pede o dono.</p>
+      <div class="linha-form">
+        <div class="campo">
+          <label for="conta-competencia">Competência (mês)</label>
+          <input id="conta-competencia" type="month">
+        </div>
+        <div class="campo">
+          <label for="conta-cliente">Cliente</label>
+          <select id="conta-cliente"></select>
+        </div>
+        <button id="btn-conta-atualizar" class="btn btn-secundario" type="button">Atualizar</button>
+        <button id="btn-conta-relatorio" class="btn btn-secundario" type="button">PDF para o cliente</button>
+      </div>
+      <p id="conta-resumo" class="acesso-ajuda"></p>
+      <h3>Carteira de clientes</h3>
+      <div id="lista-carteira" class="historico"></div>
+      <form id="form-cliente-contabil" class="linha-form">
+        <div class="campo">
+          <label for="cliente-nome">Nova empresa cliente</label>
+          <input id="cliente-nome" type="text" maxlength="160" placeholder="Ex.: Loja Beta">
+        </div>
+        <div class="campo">
+          <label for="cliente-regime">Regime</label>
+          <input id="cliente-regime" type="text" maxlength="60" placeholder="Ex.: Simples Nacional">
+        </div>
+        <div class="campo">
+          <label for="cliente-honorario">Honorário mensal (R$)</label>
+          <input id="cliente-honorario" type="number" min="0" step="any" placeholder="1500">
+        </div>
+        <div class="campo">
+          <label for="cliente-dia">Vence dia</label>
+          <input id="cliente-dia" type="number" min="1" max="31" value="10">
+        </div>
+        <div class="campo">
+          <label for="cliente-documentos">Documentos esperados (separados por vírgula)</label>
+          <input id="cliente-documentos" type="text" maxlength="500"
+                 placeholder="Extrato bancário, Notas fiscais, Folha">
+        </div>
+        <button class="btn btn-principal" type="submit">Adicionar cliente</button>
+      </form>
+
+      <h3>Documentos, obrigações e tarefas</h3>
+      <form id="form-documento" class="linha-form">
+        <div class="campo">
+          <label for="documento-tipo">Documento recebido do cliente selecionado</label>
+          <input id="documento-tipo" type="text" maxlength="120" placeholder="Ex.: Extrato bancário">
+        </div>
+        <button class="btn btn-secundario" type="submit">Registrar recebimento</button>
+      </form>
+      <form id="form-obrigacao" class="linha-form">
+        <div class="campo">
+          <label for="obrigacao-titulo">Nova obrigação</label>
+          <input id="obrigacao-titulo" type="text" maxlength="160" placeholder="Ex.: DAS do Simples">
+        </div>
+        <div class="campo">
+          <label for="obrigacao-tipo">Tipo</label>
+          <select id="obrigacao-tipo">
+            <option value="imposto">Imposto</option>
+            <option value="folha">Folha</option>
+            <option value="fechamento">Fechamento</option>
+            <option value="declaracao">Declaração</option>
+            <option value="outra">Outra</option>
+          </select>
+        </div>
+        <div class="campo">
+          <label for="obrigacao-vencimento">Vencimento</label>
+          <input id="obrigacao-vencimento" type="date">
+        </div>
+        <button class="btn btn-secundario" type="submit">Adicionar obrigação</button>
+      </form>
+      <div id="lista-obrigacoes" class="historico"></div>
+      <form id="form-tarefa" class="linha-form">
+        <div class="campo">
+          <label for="tarefa-titulo">Nova tarefa da equipe</label>
+          <input id="tarefa-titulo" type="text" maxlength="200" placeholder="Ex.: Conferir notas do mês">
+        </div>
+        <div class="campo">
+          <label for="tarefa-prazo">Prazo</label>
+          <input id="tarefa-prazo" type="date">
+        </div>
+        <div class="campo">
+          <label for="tarefa-prioridade">Prioridade</label>
+          <select id="tarefa-prioridade">
+            <option value="normal">Normal</option>
+            <option value="alta">Alta</option>
+            <option value="baixa">Baixa</option>
+          </select>
+        </div>
+        <button class="btn btn-secundario" type="submit">Adicionar tarefa</button>
+      </form>
+      <div id="lista-tarefas" class="historico"></div>
+
+      <h3>Fechamento mensal do cliente</h3>
+      <div id="lista-fechamento" class="historico"></div>
+
+      <h3>Honorários do escritório</h3>
+      <div class="linha-form">
+        <button id="btn-honorarios-gerar" class="btn btn-secundario" type="button">
+          Gerar cobranças da competência</button>
+      </div>
+      <p id="honorarios-resumo" class="acesso-ajuda"></p>
+      <div id="lista-honorarios" class="historico"></div>
+      <p id="mensagem-contabilidade" class="mensagem" role="status" aria-live="polite"></p>
     </section>
 
     <section class="painel" id="painel-auditoria" aria-labelledby="titulo-auditoria" hidden>
