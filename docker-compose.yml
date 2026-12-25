@@ -4,6 +4,18 @@ services:
     environment:
       # Origens do frontend autorizadas a chamar a API.
       CORS_ORIGENS: "http://localhost:8080,http://127.0.0.1:8080"
+      # Banco das empresas, usuários e histórico (volume abaixo).
+      AURIMETRICS_BANCO: "/app/dados/aurimetrics.db"
+      # E-mail de convites e recuperação de senha (ver .env.example).
+      SMTP_HOST: "${SMTP_HOST:-}"
+      SMTP_PORTA: "${SMTP_PORTA:-587}"
+      SMTP_USUARIO: "${SMTP_USUARIO:-}"
+      SMTP_SENHA: "${SMTP_SENHA:-}"
+      SMTP_REMETENTE: "${SMTP_REMETENTE:-}"
+      SMTP_TLS: "${SMTP_TLS:-1}"
+      AURIMETRICS_URL_BASE: "${AURIMETRICS_URL_BASE:-http://127.0.0.1:8080}"
+    volumes:
+      - aurimetrics-dados:/app/dados
     ports:
       - "5000:5000"
     restart: unless-stopped
@@ -19,3 +31,30 @@ services:
     depends_on:
       - backend
     restart: unless-stopped
+
+  # Relatório agendado por e-mail (opcional): verifica a cada minuto
+  # e envia no dia/horário configurado por cada empresa.
+  # Suba com: docker compose --profile agendador up -d
+  # Configure SMTP_* e AURIMETRICS_URL_BASE no ambiente para o
+  # e-mail sair de verdade (ver .env.example).
+  agendador:
+    build: .
+    profiles: ["agendador"]
+    environment:
+      AURIMETRICS_BANCO: "/app/dados/aurimetrics.db"
+      SMTP_HOST: "${SMTP_HOST:-}"
+      SMTP_PORTA: "${SMTP_PORTA:-587}"
+      SMTP_USUARIO: "${SMTP_USUARIO:-}"
+      SMTP_SENHA: "${SMTP_SENHA:-}"
+      SMTP_REMETENTE: "${SMTP_REMETENTE:-}"
+      SMTP_TLS: "${SMTP_TLS:-1}"
+      AURIMETRICS_URL_BASE: "${AURIMETRICS_URL_BASE:-http://127.0.0.1:8080}"
+      FUSO_HORARIO: "${FUSO_HORARIO:-America/Sao_Paulo}"
+    volumes:
+      - aurimetrics-dados:/app/dados
+    command: ["python", "backend/agendador.py"]
+    restart: unless-stopped
+
+volumes:
+  # Empresas, usuários, sessões e histórico sobrevivem à troca do container.
+  aurimetrics-dados:

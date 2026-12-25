@@ -222,6 +222,31 @@ def gerar_pdf(resultado):
         ]))
         elementos.append(tabela_pdf)
 
+    analises = [a for a in resultado.get("analises", [])
+                if isinstance(a, dict)]
+    if analises:
+        elementos.append(Paragraph("Análises de decisão", estilos["secao"]))
+        for analise in analises:
+            elementos.append(Paragraph(
+                f"<b>{_texto(analise.get('titulo', ''))}</b>",
+                estilos["celula"]))
+            for item in analise.get("itens", []):
+                if not isinstance(item, dict):
+                    continue
+                valor = (_texto(item.get("valor"))
+                         if item.get("formato") == "texto"
+                         else _formatar(item.get("valor"),
+                                        item.get("formato")))
+                detalhe = _texto(item.get("detalhe", ""), 200)
+                elementos.append(Paragraph(
+                    f"{_texto(item.get('rotulo', ''), 160)}: <b>{valor}</b>"
+                    + (f" — {detalhe}" if detalhe else ""),
+                    estilos["celula"]))
+            if analise.get("aviso"):
+                elementos.append(Paragraph(_texto(analise["aviso"], 240),
+                                           estilos["subtitulo"]))
+            elementos.append(Spacer(1, 0.25 * cm))
+
     elementos.append(Spacer(1, 0.7 * cm))
     elementos.append(Paragraph(
         "Relatório gerado pelo Aurimetrics a partir da planilha enviada pela empresa.",

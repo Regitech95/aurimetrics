@@ -14,6 +14,10 @@ venv/
 *.csv
 uploads/
 historico.json
+dados/
+*.db
+*.db-wal
+*.db-shm
 
 # Sistema e editor
 .DS_Store

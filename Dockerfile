@@ -10,7 +10,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY backend/ ./backend/
 
-RUN useradd --create-home aurimetrics
+RUN useradd --create-home aurimetrics \
+    && mkdir -p /app/dados \
+    && chown -R aurimetrics:aurimetrics /app/dados
 USER aurimetrics
 
 EXPOSE 5000

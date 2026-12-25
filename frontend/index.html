@@ -17,6 +17,10 @@
         <span class="marca-nome">Auri<strong>metrics</strong></span>
       </div>
       <span class="topo-selo" id="status-servidor" role="status" aria-live="polite"><span class="status-ponto" aria-hidden="true"></span>Verificando servidor…</span>
+      <span class="topo-usuario" id="topo-usuario" hidden>
+        <span id="topo-empresa"></span>
+        <button id="btn-sair" class="btn btn-secundario btn-sair" type="button">Sair</button>
+      </span>
     </div>
   </header>
 
@@ -27,7 +31,54 @@
          completo — sem montar gráfico na mão e sem fórmula quebrada.</p>
     </section>
 
-    <section class="painel" aria-labelledby="titulo-envio">
+    <section class="painel acesso" id="painel-acesso" aria-labelledby="titulo-acesso">
+      <h2 id="titulo-acesso">Entre na sua empresa</h2>
+      <p class="acesso-ajuda">Cada empresa tem o próprio espaço: seus relatórios
+         e seu histórico ficam separados dos de qualquer outra empresa.</p>
+      <div class="acesso-abas" role="tablist" aria-label="Entrar ou criar conta">
+        <button id="aba-entrar" class="acesso-aba selecionada" type="button" role="tab" aria-selected="true">Entrar</button>
+        <button id="aba-criar" class="acesso-aba" type="button" role="tab" aria-selected="false">Criar conta da empresa</button>
+      </div>
+      <form id="form-acesso" novalidate>
+        <div class="campo" id="campo-empresa" hidden>
+          <label for="acesso-empresa">Nome da empresa</label>
+          <input id="acesso-empresa" type="text" autocomplete="organization" maxlength="120">
+        </div>
+        <div class="campo" id="campo-nome" hidden>
+          <label for="acesso-nome">Seu nome</label>
+          <input id="acesso-nome" type="text" autocomplete="name" maxlength="120">
+        </div>
+        <div class="campo">
+          <label for="acesso-email">E-mail</label>
+          <input id="acesso-email" type="email" autocomplete="email" maxlength="254" required>
+        </div>
+        <div class="campo">
+          <label for="acesso-senha">Senha</label>
+          <input id="acesso-senha" type="password" autocomplete="current-password" required>
+          <p class="campo-ajuda" id="ajuda-senha" hidden>Pelo menos 10 caracteres.</p>
+        </div>
+        <button id="btn-acesso" class="btn btn-principal" type="submit">Entrar</button>
+        <button id="btn-esqueci" class="btn-link" type="button">Esqueci minha senha</button>
+        <p id="mensagem-acesso" class="mensagem" role="status" aria-live="polite"></p>
+      </form>
+      <form id="form-token" hidden>
+        <p class="acesso-ajuda" id="token-ajuda"></p>
+        <div class="campo" id="campo-token-nome" hidden>
+          <label for="token-nome">Seu nome</label>
+          <input id="token-nome" type="text" autocomplete="name" maxlength="120">
+        </div>
+        <div class="campo">
+          <label for="token-senha">Nova senha</label>
+          <input id="token-senha" type="password" autocomplete="new-password">
+          <p class="campo-ajuda">Pelo menos 10 caracteres.</p>
+        </div>
+        <button id="btn-token" class="btn btn-principal" type="submit">Salvar</button>
+        <p id="mensagem-token" class="mensagem" role="status" aria-live="polite"></p>
+      </form>
+    </section>
+
+    <div id="area-empresa" hidden>
+    <section class="painel" id="painel-envio" aria-labelledby="titulo-envio">
       <h2 id="titulo-envio">1. Escolha o modelo</h2>
       <div id="modelos" class="modelos" role="radiogroup" aria-label="Modelo de relatório"></div>
       <p id="colunas-esperadas" class="colunas-esperadas"></p>
@@ -41,10 +92,25 @@
       </div>
       <input type="file" id="arquivo" accept=".xlsx,.xls,.csv" hidden>
 
+      <div class="campo">
+        <label for="unidade">Filial/unidade (opcional, para comparar unidades)</label>
+        <input id="unidade" type="text" maxlength="80" placeholder="Ex.: Loja Centro">
+      </div>
       <div class="acoes">
         <button id="btn-gerar" class="btn btn-principal" disabled>Gerar dashboard</button>
         <button id="btn-exemplo" class="btn btn-secundario" type="button">Usar planilha de exemplo</button>
       </div>
+      <div class="linha-form">
+        <div class="campo">
+          <label for="google-link">Ou importe do Google Sheets (link compartilhado)</label>
+          <input id="google-link" type="url" maxlength="500"
+                 placeholder="https://docs.google.com/spreadsheets/d/...">
+        </div>
+        <button id="btn-google" class="btn btn-secundario" type="button">Importar do Google</button>
+      </div>
+      <p class="campo-ajuda">No Google Sheets: Compartilhar → "qualquer pessoa
+         com o link pode ver". Planilhas privadas pedem a conexão com a conta
+         Google (ver README).</p>
 
       <p id="mensagem" class="mensagem" role="status" aria-live="polite"></p>
     </section>
@@ -53,11 +119,17 @@
       <div class="resultado-cabecalho">
         <h2 id="titulo-resultado">Dashboard</h2>
         <span id="resultado-info" class="resultado-info"></span>
-        <button id="btn-pdf" class="btn btn-secundario btn-pdf" type="button">
-          Baixar relatório em PDF
-        </button>
+        <span class="exportacoes">
+          <button id="btn-pdf" class="btn btn-secundario btn-pdf" type="button">PDF</button>
+          <button id="btn-excel" class="btn btn-secundario btn-pdf" type="button">Excel</button>
+          <button id="btn-apresentacao" class="btn btn-secundario btn-pdf" type="button">Slides</button>
+          <button id="btn-tv" class="btn btn-secundario btn-pdf" type="button">Painel TV</button>
+        </span>
       </div>
+      <div id="alertas-resultado" class="alertas" hidden></div>
+      <div id="comparacao" class="comparacao" hidden></div>
       <div id="kpis" class="kpis"></div>
+      <div id="analises" class="analises" hidden></div>
       <div id="graficos" class="graficos"></div>
       <div class="painel tabela-painel">
         <h3 id="titulo-tabela">Detalhes</h3>
@@ -71,7 +143,145 @@
       <p>Nenhum relatório gerado ainda. Envie uma planilha ou use a de exemplo
          para ver o dashboard funcionando.</p>
     </section>
+
+    <section class="painel" id="painel-alertas" aria-labelledby="titulo-alertas" hidden>
+      <h2 id="titulo-alertas">Alertas da empresa</h2>
+      <p class="acesso-ajuda">Do relatório mais recente de cada área:
+         estoque acabando, conta vencendo, prazo chegando.</p>
+      <div id="lista-alertas" class="alertas"></div>
+    </section>
+
+    <section class="painel" aria-labelledby="titulo-historico">
+      <h2 id="titulo-historico">Histórico de relatórios</h2>
+      <p class="acesso-ajuda">Cada dashboard gerado fica salvo aqui para
+         reabrir quando quiser. A planilha original não é guardada.</p>
+      <div id="lista-historico" class="historico"></div>
+    </section>
+
+    <section class="painel" aria-labelledby="titulo-metas">
+      <h2 id="titulo-metas">Meta x realizado</h2>
+      <p class="acesso-ajuda">Defina a meta de um indicador e acompanhe
+         quanto já foi alcançado no relatório mais recente da área.
+         Só o dono define metas.</p>
+      <div id="lista-metas" class="metas"></div>
+      <form id="form-meta" class="linha-form" hidden>
+        <div class="campo">
+          <label for="meta-modelo">Área</label>
+          <select id="meta-modelo"></select>
+        </div>
+        <div class="campo">
+          <label for="meta-indicador">Indicador</label>
+          <input id="meta-indicador" type="text" maxlength="120"
+                 placeholder="Ex.: Receita total">
+        </div>
+        <div class="campo">
+          <label for="meta-valor">Meta</label>
+          <input id="meta-valor" type="number" min="0" step="any"
+                 placeholder="Ex.: 50000">
+        </div>
+        <button class="btn btn-principal" type="submit">Salvar meta</button>
+      </form>
+      <p id="mensagem-metas" class="mensagem" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="painel" aria-labelledby="titulo-unidades">
+      <h2 id="titulo-unidades">Comparar filiais/unidades</h2>
+      <p class="acesso-ajuda">Informe a unidade ao enviar cada planilha e
+         compare os indicadores lado a lado (relatório mais recente de
+         cada unidade).</p>
+      <div class="linha-form">
+        <div class="campo">
+          <label for="unidades-modelo">Área</label>
+          <select id="unidades-modelo"></select>
+        </div>
+        <button id="btn-unidades" class="btn btn-secundario" type="button">Comparar</button>
+      </div>
+      <div id="comparacao-unidades" class="tabela-rolagem"></div>
+    </section>
+
+    <section class="painel" aria-labelledby="titulo-equipe">
+      <h2 id="titulo-equipe">Equipe da empresa</h2>
+      <p class="acesso-ajuda"><strong>Dono</strong> gerencia tudo;
+         <strong>membro</strong> gera dashboards e exporta;
+         <strong>leitor</strong> só consulta e exporta.
+         Só o dono convida, muda papéis e remove pessoas.</p>
+      <div id="lista-equipe" class="historico"></div>
+      <div id="convites-pendentes" class="historico"></div>
+      <form id="form-convite" class="linha-form" hidden>
+        <div class="campo">
+          <label for="convite-email">E-mail do convidado</label>
+          <input id="convite-email" type="email" maxlength="254"
+                 placeholder="pessoa@empresa.com.br">
+        </div>
+        <div class="campo">
+          <label for="convite-papel">Papel</label>
+          <select id="convite-papel">
+            <option value="membro">Membro</option>
+            <option value="leitor">Leitor</option>
+            <option value="dono">Dono</option>
+          </select>
+        </div>
+        <button class="btn btn-principal" type="submit">Enviar convite</button>
+      </form>
+      <p id="mensagem-equipe" class="mensagem" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="painel" aria-labelledby="titulo-agendamento">
+      <h2 id="titulo-agendamento">Relatório agendado por e-mail</h2>
+      <p class="acesso-ajuda">Um resumo com indicadores, alertas e o PDF
+         do relatório mais recente, no dia e horário escolhidos.
+         Só o dono altera.</p>
+      <form id="form-agendamento" class="linha-form">
+        <div class="campo campo-check">
+          <label><input id="agendamento-ativo" type="checkbox"> Ativo</label>
+        </div>
+        <div class="campo">
+          <label for="agendamento-dia">Dia da semana</label>
+          <select id="agendamento-dia">
+            <option value="0">Segunda-feira</option>
+            <option value="1">Terça-feira</option>
+            <option value="2">Quarta-feira</option>
+            <option value="3">Quinta-feira</option>
+            <option value="4">Sexta-feira</option>
+            <option value="5">Sábado</option>
+            <option value="6">Domingo</option>
+          </select>
+        </div>
+        <div class="campo">
+          <label for="agendamento-hora">Horário</label>
+          <input id="agendamento-hora" type="time" value="08:00">
+        </div>
+        <div class="campo">
+          <label for="agendamento-email">E-mail de destino</label>
+          <input id="agendamento-email" type="email" maxlength="254"
+                 placeholder="voce@empresa.com.br">
+        </div>
+        <button id="btn-agendamento" class="btn btn-principal" type="submit">Salvar</button>
+      </form>
+      <p id="mensagem-agendamento" class="mensagem" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="painel" id="painel-auditoria" aria-labelledby="titulo-auditoria" hidden>
+      <h2 id="titulo-auditoria">Auditoria de ações</h2>
+      <p class="acesso-ajuda">Quem enviou, excluiu ou alterou o quê na
+         empresa, e quando. Visível só para o dono.</p>
+      <div id="lista-auditoria" class="historico"></div>
+    </section>
+    </div>
   </main>
+
+  <div id="painel-tv" class="painel-tv" hidden>
+    <div class="tv-cabecalho">
+      <span class="marca-nome">Auri<strong>metrics</strong></span>
+      <span id="tv-empresa"></span>
+      <span id="tv-relogio"></span>
+      <button id="btn-tv-sair" class="btn btn-secundario" type="button">Sair</button>
+    </div>
+    <h2 id="tv-titulo"></h2>
+    <div id="tv-alertas" class="alertas"></div>
+    <div id="tv-kpis" class="tv-kpis"></div>
+    <p id="tv-info" class="resultado-info"></p>
+  </div>
 
   <footer class="rodape">
     <div class="container">

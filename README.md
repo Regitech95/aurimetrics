@@ -28,6 +28,44 @@ por módulos sem reconstruir a base.
   a partir do resultado da tela (botão "Baixar relatório em PDF")
 - Mensagens de erro claras em português quando falta coluna ou o arquivo
   está inválido
+- **Conta por empresa (multi-tenant)**: cadastro com nome da empresa,
+  usuário e senha; cada empresa enxerga somente os próprios relatórios
+- **Histórico salvo**: cada dashboard gerado fica guardado para reabrir
+  depois (a planilha original não é armazenada, só o resultado calculado)
+- **Comparação de períodos**: mês mais recente da planilha contra o mês
+  anterior, com variação percentual e seta de subiu/caiu
+- **Alertas automáticos**: produtos zerados ou abaixo do estoque mínimo,
+  contas vencidas e vencendo em 7 dias, prazos vencidos e chegando,
+  além de sinais de saúde como despesas maiores que receitas
+- **Equipe com papéis**: o dono convida funcionários por e-mail —
+  **dono** gerencia tudo, **membro** gera dashboards e exporta,
+  **leitor** só consulta e exporta. Dono pode alterar papel e remover
+  (o acesso cai na hora); a empresa nunca fica sem dono
+- **Recuperação de senha por e-mail**: link de uso único válido por
+  1 hora, resposta sempre igual exista o e-mail ou não, sessões
+  antigas encerradas ao trocar a senha
+- **Exportação em Excel e apresentação (slides)**, além do PDF:
+  Excel com abas de resumo, dados dos gráficos e detalhes (números de
+  verdade); slides de reunião com capa, indicadores, comparação,
+  gráficos editáveis, alertas e análises
+- **Relatório agendado por e-mail**: dia da semana, horário e destino
+  por empresa; resumo com indicadores e alertas + PDF em anexo
+- **Meta x realizado** com barra de progresso por indicador
+- **Importação do Google Sheets** por link compartilhado, sem
+  credencial; planilhas privadas têm o fluxo OAuth preparado e
+  documentado (ver "E-mail e Google Sheets" abaixo)
+- **Painel para TV** em tela cheia: números grandes do relatório mais
+  recente, alertas e atualização automática a cada minuto
+- **Comparar filiais/unidades**: informe a unidade ao enviar cada
+  planilha e compare os indicadores lado a lado
+- **Auditoria de ações**: quem enviou, excluiu ou alterou o quê, e
+  quando (visível só para o dono)
+- **Análises de decisão** só com dados reais da planilha: produto mais
+  lucrativo x produto parado, clientes que mais atrasam pagamento,
+  dia/horário de maior venda, despesas que mais cresceram
+  (vazamento), prazos/vencimentos da semana e previsão simples do
+  próximo mês (estimativa rotulada, com a base usada). Quando falta
+  coluna, a análise mostra aviso honesto em vez de inventar número
 
 ## Modelos por área
 
@@ -50,16 +88,26 @@ Colunas opcionais de cada modelo enriquecem o dashboard quando presentes
 ```
 aurimetrics/
 ├── backend/
-│   ├── app.py            # servidor Flask: rotas, segurança e limites
+│   ├── app.py            # servidor Flask: rotas, sessão, papéis e limites
+│   ├── banco.py          # SQLite: empresas, usuários/papéis, convites,
+│   │                     #   sessões, histórico, metas, auditoria, agendamento
 │   ├── modelos.py        # definição dos modelos por área (colunas e aliases)
-│   ├── processamento.py  # leitura da planilha e cálculo dos indicadores
-│   └── relatorio.py      # geração do relatório em PDF para reunião
+│   ├── processamento.py  # cálculo, comparação de períodos e alertas
+│   ├── analises.py       # análises de decisão (lucro, atraso, previsão...)
+│   ├── relatorio.py      # geração do relatório em PDF para reunião
+│   ├── exportacao.py     # exportação em Excel (.xlsx) e slides (.pptx)
+│   ├── email_envio.py    # envio de e-mail desacoplado (SMTP por ambiente)
+│   ├── google_sheets.py  # importação do Google Sheets (link/OAuth)
+│   └── agendador.py      # relatório agendado por e-mail (processo/cron)
 ├── frontend/
 │   ├── index.html        # página do portal
 │   ├── estilo.css        # identidade visual
 │   └── script.js         # upload, chamada à API e gráficos (Chart.js)
 ├── tests/
-│   └── test_processamento.py
+│   ├── test_processamento.py
+│   ├── test_contas_historico_alertas.py
+│   ├── test_equipe_recuperacao_exportacao_agendamento.py
+│   └── test_metas_unidades_google_auditoria_analises.py
 ├── Dockerfile            # imagem do backend
 ├── nginx/default.conf    # frontend + proxy /api para o backend
 ├── docker-compose.yml    # backend + frontend juntos
@@ -77,8 +125,38 @@ servidor e, no futuro, processar planilhas em fila sem mudar a lógica.
 | --- | --- | --- |
 | `/api/saude` | GET | Verificação de saúde do serviço |
 | `/api/modelos` | GET | Lista os modelos e as colunas esperadas |
-| `/api/processar` | POST | Recebe `planilha` (arquivo) e `modelo` (texto) e devolve o dashboard em JSON |
+| `/api/cadastro` | POST | Cria a empresa e o primeiro usuário e abre a sessão |
+| `/api/login` | POST | Entra com e-mail e senha |
+| `/api/sair` | POST | Encerra a sessão |
+| `/api/eu` | GET | Empresa e usuário da sessão atual |
+| `/api/processar` | POST | Recebe `planilha` (arquivo) e `modelo` (texto), devolve o dashboard e salva no histórico da empresa |
+| `/api/historico` | GET | Relatórios salvos da empresa da sessão |
+| `/api/historico/<id>` | GET / DELETE | Reabre ou exclui um relatório da própria empresa |
+| `/api/alertas` | GET | Alertas do relatório mais recente de cada modelo |
 | `/api/relatorio-pdf` | POST | Recebe o resultado do dashboard em JSON e devolve o relatório em PDF |
+| `/api/relatorio-excel` | POST | Idem, devolve a planilha Excel (.xlsx) |
+| `/api/relatorio-apresentacao` | POST | Idem, devolve os slides (.pptx) |
+| `/api/equipe` | GET | Membros da empresa (convites pendentes só para o dono) |
+| `/api/equipe/convites` | POST | Dono convida por e-mail com papel (dono/membro/leitor) |
+| `/api/equipe/convites/<id>` | DELETE | Dono cancela um convite pendente |
+| `/api/convites/aceitar` | POST | Público: aceita o convite do link e cria a senha |
+| `/api/equipe/<id>` | PATCH / DELETE | Dono altera o papel ou remove a pessoa |
+| `/api/recuperar-senha` | POST | Público: pede o link de redefinição (resposta genérica) |
+| `/api/redefinir-senha` | POST | Público: troca a senha com o token do link |
+| `/api/agendamento` | GET / PUT | Relatório agendado da empresa (PUT só o dono) |
+| `/api/metas` | GET / PUT | Metas com realizado e percentual (PUT só o dono) |
+| `/api/metas/<id>` | DELETE | Dono exclui uma meta |
+| `/api/google/status` | GET | Estado da importação do Google Sheets |
+| `/api/importar-google-sheets` | POST | Importa planilha por link compartilhado e gera o dashboard |
+| `/api/comparar-unidades` | GET | Indicadores do relatório mais recente de cada unidade |
+| `/api/auditoria` | GET | Ações registradas na empresa (só o dono) |
+
+Rotas além de `/api/saude`, `/api/modelos`, `/api/convites/aceitar`,
+`/api/recuperar-senha` e `/api/redefinir-senha` exigem login. Pedidos
+que alteram dados levam o cabeçalho `X-CSRF-Token` entregue no login e
+em `/api/eu`. Papéis: gerar dashboard e importar pedem dono ou membro;
+gerenciar equipe, metas, agendamento, excluir histórico e ver a
+auditoria pedem dono; leitor consulta e exporta.
 
 ## Como rodar
 
@@ -90,6 +168,12 @@ docker compose up --build
 
 - Portal: http://127.0.0.1:8080 (também abre em http://localhost:8080)
 - API (via proxy do portal): http://127.0.0.1:8080/api/saude
+
+Na primeira abertura, use **Criar conta da empresa** (nome da empresa,
+seu nome, e-mail e senha de pelo menos 10 caracteres). Empresas,
+usuários e histórico ficam num volume do Docker (`aurimetrics-dados`),
+então continuam lá ao reiniciar os containers. Para apagar tudo e
+começar do zero: `docker compose down -v`.
 
 ### Sem Docker
 
@@ -120,11 +204,69 @@ pip install -r requirements-dev.txt
 python -m pytest tests/ -v
 ```
 
+## E-mail, agendamento e Google Sheets
+
+O envio de e-mail (convites, recuperação de senha e relatório
+agendado) é desacoplado em `backend/email_envio.py` e ligado por
+variáveis de ambiente — sem elas o sistema funciona, mas nenhum
+e-mail sai. Defina `SMTP_HOST`, `SMTP_PORTA`, `SMTP_USUARIO`,
+`SMTP_SENHA`, `SMTP_REMETENTE`, `SMTP_TLS` e `AURIMETRICS_URL_BASE`
+(endereço público do portal, usado nos links). Qualquer provedor com
+SMTP serve; nenhum serviço pago é obrigatório. Tokens de convite e
+recuperação vão só dentro do e-mail — nunca aparecem em log.
+
+O relatório agendado roda de dois jeitos, sem serviço externo:
+
+```bash
+# processo contínuo, verificando a cada minuto
+cd backend && python agendador.py
+# ou uma verificação por vez, pelo cron do sistema
+cd backend && python agendador.py --uma-vez
+# no Docker, o serviço opcional:
+docker compose --profile agendador up -d
+```
+
+O horário é o do fuso `FUSO_HORARIO` (padrão America/Sao_Paulo) e
+cada empresa recebe no máximo um relatório por dia.
+
+Google Sheets: a importação por **link compartilhado** ("qualquer
+pessoa com o link pode ver") funciona sem credencial nenhuma — o
+servidor só aceita links de `docs.google.com`, monta o endereço de
+exportação a partir do código da planilha e limita a 50 MB. Para
+**planilhas privadas**, cada empresa conecta a própria conta Google
+via OAuth: crie um projeto no Google Cloud, configure a tela de
+consentimento com o escopo somente leitura de planilhas e preencha
+`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` no ambiente (ver
+`.env.example`). Nenhuma credencial fica no código ou no
+repositório; ao ligar esse fluxo, o token de cada empresa deve ser
+guardado cifrado no banco.
+
 ## Segurança
 
+- Senhas guardadas com hash forte (scrypt) e senha mínima de 10 caracteres;
+  tentativas de login repetidas são bloqueadas por alguns minutos
+- Sessão com token aleatório em cookie `HttpOnly` + `SameSite=Lax`; o banco
+  guarda só o resumo (hash) do token, nunca o token em si. Em produção com
+  HTTPS, defina `COOKIE_SEGURO=1`
+- Isolamento entre empresas em todas as consultas (histórico, alertas,
+  equipe, metas, unidades e auditoria): dado de outra empresa responde
+  404, como se não existisse
+- Papéis por empresa (dono/membro/leitor) conferidos no servidor em
+  cada rota; remover uma pessoa encerra as sessões dela na hora e a
+  empresa nunca fica sem dono
+- Convites e recuperação de senha com token de uso único e expiração
+  (7 dias / 1 hora), guardado no banco só como resumo (hash), nunca em
+  log; recuperação responde igual exista o e-mail ou não e limita os
+  pedidos por hora
+- Auditoria de ações por empresa (quem enviou/excluiu/alterou, quando),
+  sem gravar senha nem token
+- Importação do Google restrita a links de `docs.google.com`, com
+  redirecionamento só para domínios do Google e limite de 50 MB
+- Pedidos que alteram dados exigem token anti-CSRF da sessão
 - Upload limitado a 50 MB, com validação de extensão e nome de arquivo
   sanitizado (`secure_filename`)
-- A planilha é processada em memória e **não fica gravada** no servidor
+- A planilha é processada em memória e **não fica gravada** no servidor;
+  o histórico guarda apenas o resultado calculado do dashboard
 - Erros internos não são expostos ao cliente; o detalhe vai só para o log
 - CORS restrito às origens configuradas em `CORS_ORIGENS` (ver `.env.example`)
 - Servidor sem modo debug; em produção roda com Gunicorn e usuário não-root
@@ -137,12 +279,35 @@ python -m pytest tests/ -v
 - [x] Modelos por área: vendas, contabilidade, advocacia, financeiro,
       estoque, recursos humanos, marketing e atendimento
 - [x] Exportação do relatório em PDF para reunião
-- [ ] Login de usuários e empresas isoladas (multi-tenant)
-- [ ] Histórico de relatórios gerados por empresa
-- [ ] Exportação em Excel e apresentação (slides) para reunião
-- [ ] Comparativo com o período anterior e relatório agendado
+- [x] Login de usuários e empresas isoladas (multi-tenant)
+- [x] Histórico de relatórios gerados por empresa
+- [x] Comparativo com o período anterior (mês atual x mês anterior)
+- [x] Alertas automáticos (estoque, vencimentos e prazos)
+- [x] Convidar outros usuários para a mesma empresa, com permissões
+      (dono/membro/leitor)
+- [x] Recuperação de senha por e-mail (token de uso único)
+- [x] Exportação em Excel e apresentação (slides) para reunião
+- [x] Relatório agendado por e-mail
+- [x] Meta x realizado com barra de progresso
+- [x] Importar do Google Sheets (link compartilhado; OAuth de
+      planilhas privadas preparado e documentado)
+- [x] Painel para TV em tela cheia
+- [x] Comparar filiais/unidades
+- [x] Auditoria de ações (quem enviou/excluiu/alterou, quando)
+- [x] Análises de decisão: produto lucrativo x parado, clientes que
+      atrasam, dia/horário de maior venda, despesas que cresceram,
+      prazos da semana e previsão do próximo mês (estimativa)
+- [x] Análises generalizadas para todo tipo de empresa: ranking de
+      vendedores/equipe, clientes inativos que sumiram, itens
+      acabando x encalhados, ticket médio por canal, sazonalidade
+      por mês e resumo da semana em linguagem simples
 - [ ] Processamento em fila para planilhas grandes e muitos acessos simultâneos
-- [ ] Planos por assinatura (pequena, média e grande empresa)
+
+### Etapa de lançamento (quando for vender)
+
+- [ ] Planos por assinatura mensal (pequena, média e grande empresa),
+      com pagamento recorrente — nada é cobrado antes disso
+- [ ] Página de vendas do Aurimetrics, com teste grátis
 - [ ] Termos de uso e política de privacidade (LGPD)
 
 ## Licença

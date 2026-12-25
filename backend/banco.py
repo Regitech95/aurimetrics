@@ -1,0 +1,738 @@
+"""Banco de dados do Aurimetrics (SQLite).
+
+Guarda empresas, usuários (com papel: dono, membro ou leitor),
+convites, sessões, histórico de relatórios, tokens de recuperação de
+senha e o agendamento de relatório por e-mail. Cada empresa é um
+espaço isolado: toda consulta filtra por empresa_id, então uma
+empresa nunca enxerga os dados da outra.
+
+Tokens de convite e de recuperação são guardados só como resumo
+(hash), têm expiração e valem uma única vez.
+
+A planilha original não é gravada — o histórico guarda apenas o
+resultado já calculado do dashboard (indicadores, gráficos, tabela,
+comparação e alertas), o que basta para reabrir o relatório depois.
+
+O caminho do arquivo vem da variável AURIMETRICS_BANCO; sem ela, usa
+dados/aurimetrics.db ao lado do backend. No Docker, um volume guarda
+essa pasta para os dados sobreviverem à troca do container.
+"""
+
+import hashlib
+import json
+import os
+import secrets
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+_DIRETORIO = os.path.dirname(os.path.abspath(__file__))
+CAMINHO_PADRAO = os.path.join(_DIRETORIO, "dados", "aurimetrics.db")
+
+SESSAO_DIAS = 7
+# Bloqueio simples contra tentativa repetida de senha.
+MAX_TENTATIVAS_LOGIN = 8
+JANELA_TENTATIVAS_MINUTOS = 15
+
+# Papéis dentro da empresa, do mais amplo para o mais restrito:
+# dono gerencia tudo (equipe, agendamento, exclusões); membro gera
+# dashboards e exporta; leitor só consulta histórico/alertas e exporta.
+PAPEIS = ("dono", "membro", "leitor")
+CONVITE_DIAS = 7
+RECUPERACAO_HORAS = 1
+MAX_RECUPERACOES_POR_HORA = 3
+
+
+def caminho_banco():
+    return os.environ.get("AURIMETRICS_BANCO", CAMINHO_PADRAO)
+
+
+def _agora():
+    return datetime.now(timezone.utc)
+
+
+def _iso(momento):
+    return momento.isoformat()
+
+
+def conectar():
+    caminho = caminho_banco()
+    if caminho != ":memory:":
+        os.makedirs(os.path.dirname(os.path.abspath(caminho)), exist_ok=True)
+    conexao = sqlite3.connect(caminho)
+    conexao.row_factory = sqlite3.Row
+    conexao.execute("PRAGMA foreign_keys = ON")
+    conexao.execute("PRAGMA journal_mode = WAL")
+    return conexao
+
+
+def inicializar():
+    """Cria as tabelas se ainda não existirem. Pode rodar toda subida."""
+    with conectar() as conexao:
+        conexao.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS empresas (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nome TEXT NOT NULL,
+                criada_em TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS usuarios (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                empresa_id INTEGER NOT NULL REFERENCES empresas(id),
+                nome TEXT NOT NULL,
+                email TEXT NOT NULL UNIQUE,
+                senha_hash TEXT NOT NULL,
+                papel TEXT NOT NULL DEFAULT 'dono',
+                ativo INTEGER NOT NULL DEFAULT 1,
+                criado_em TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS convites (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                empresa_id INTEGER NOT NULL REFERENCES empresas(id),
+                email TEXT NOT NULL,
+                papel TEXT NOT NULL,
+                token_hash TEXT NOT NULL UNIQUE,
+                convidado_por INTEGER REFERENCES usuarios(id),
+                criado_em TEXT NOT NULL,
+                expira_em TEXT NOT NULL,
+                usado_em TEXT
+            );
+            CREATE TABLE IF NOT EXISTS recuperacoes_senha (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                usuario_id INTEGER NOT NULL REFERENCES usuarios(id),
+                token_hash TEXT NOT NULL UNIQUE,
+                criado_em TEXT NOT NULL,
+                expira_em TEXT NOT NULL,
+                usado_em TEXT
+            );
+            CREATE TABLE IF NOT EXISTS agendamentos (
+                empresa_id INTEGER PRIMARY KEY REFERENCES empresas(id),
+                ativo INTEGER NOT NULL DEFAULT 0,
+                dia_semana INTEGER NOT NULL DEFAULT 0,
+                hora TEXT NOT NULL DEFAULT '08:00',
+                email_destino TEXT NOT NULL DEFAULT '',
+                ultimo_envio_em TEXT,
+                atualizado_em TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS metas (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                empresa_id INTEGER NOT NULL REFERENCES empresas(id),
+                modelo TEXT NOT NULL,
+                indicador TEXT NOT NULL,
+                valor_meta REAL NOT NULL,
+                criado_em TEXT NOT NULL,
+                atualizado_em TEXT NOT NULL,
+                UNIQUE (empresa_id, modelo, indicador)
+            );
+            CREATE TABLE IF NOT EXISTS auditoria (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                empresa_id INTEGER NOT NULL REFERENCES empresas(id),
+                usuario_id INTEGER,
+                usuario_nome TEXT NOT NULL DEFAULT '',
+                acao TEXT NOT NULL,
+                detalhe TEXT NOT NULL DEFAULT '',
+                criado_em TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_auditoria_empresa
+                ON auditoria (empresa_id, criado_em DESC);
+            CREATE TABLE IF NOT EXISTS sessoes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                usuario_id INTEGER NOT NULL REFERENCES usuarios(id),
+                token_hash TEXT NOT NULL UNIQUE,
+                csrf TEXT NOT NULL,
+                criada_em TEXT NOT NULL,
+                expira_em TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS tentativas_login (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT NOT NULL,
+                tentado_em TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS relatorios (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                empresa_id INTEGER NOT NULL REFERENCES empresas(id),
+                usuario_id INTEGER NOT NULL REFERENCES usuarios(id),
+                modelo TEXT NOT NULL,
+                modelo_nome TEXT NOT NULL,
+                nome_arquivo TEXT NOT NULL,
+                linhas_processadas INTEGER NOT NULL,
+                resultado_json TEXT NOT NULL,
+                criado_em TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_relatorios_empresa
+                ON relatorios (empresa_id, criado_em DESC);
+            CREATE INDEX IF NOT EXISTS idx_sessoes_token
+                ON sessoes (token_hash);
+            CREATE INDEX IF NOT EXISTS idx_usuarios_empresa
+                ON usuarios (empresa_id, ativo);
+            CREATE INDEX IF NOT EXISTS idx_convites_empresa
+                ON convites (empresa_id, usado_em);
+            """
+        )
+        # Bancos criados antes dos papéis: acrescenta as colunas que
+        # faltam. Quem já existia era o único usuário da empresa,
+        # portanto entra como dono e ativo.
+        colunas = {linha[1] for linha in
+                   conexao.execute("PRAGMA table_info(usuarios)")}
+        if "papel" not in colunas:
+            conexao.execute(
+                "ALTER TABLE usuarios ADD COLUMN papel TEXT NOT NULL"
+                " DEFAULT 'dono'")
+        colunas_rel = {linha[1] for linha in
+                       conexao.execute("PRAGMA table_info(relatorios)")}
+        if "unidade" not in colunas_rel:
+            conexao.execute(
+                "ALTER TABLE relatorios ADD COLUMN unidade TEXT NOT NULL"
+                " DEFAULT ''")
+        if "ativo" not in colunas:
+            conexao.execute(
+                "ALTER TABLE usuarios ADD COLUMN ativo INTEGER NOT NULL"
+                " DEFAULT 1")
+
+
+# ---------- Empresas e usuários ----------
+
+def criar_empresa_e_usuario(nome_empresa, nome_usuario, email, senha_hash):
+    """Cria a empresa e o primeiro usuário dela, numa transação só."""
+    agora = _iso(_agora())
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "INSERT INTO empresas (nome, criada_em) VALUES (?, ?)",
+            (nome_empresa, agora),
+        )
+        empresa_id = cursor.lastrowid
+        cursor = conexao.execute(
+            "INSERT INTO usuarios (empresa_id, nome, email, senha_hash,"
+            " papel, ativo, criado_em) VALUES (?, ?, ?, ?, 'dono', 1, ?)",
+            (empresa_id, nome_usuario, email, senha_hash, agora),
+        )
+        usuario_id = cursor.lastrowid
+    return empresa_id, usuario_id
+
+
+def buscar_usuario_por_email(email, somente_ativos=True):
+    filtro_ativo = " AND u.ativo = 1" if somente_ativos else ""
+    with conectar() as conexao:
+        linha = conexao.execute(
+            "SELECT u.id, u.empresa_id, u.nome, u.email, u.senha_hash,"
+            "       u.papel, u.ativo, e.nome AS empresa_nome"
+            " FROM usuarios u JOIN empresas e ON e.id = u.empresa_id"
+            f" WHERE u.email = ?{filtro_ativo}",
+            (email,),
+        ).fetchone()
+    return dict(linha) if linha else None
+
+
+# ---------- Sessões ----------
+
+def _hash_token(token):
+    # O banco guarda só o resumo do token: se o arquivo vazar, os
+    # tokens das sessões abertas não podem ser reutilizados.
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def criar_sessao(usuario_id):
+    """Cria a sessão e devolve (token, csrf) para o cookie e a tela."""
+    token = secrets.token_urlsafe(32)
+    csrf = secrets.token_urlsafe(32)
+    agora = _agora()
+    with conectar() as conexao:
+        conexao.execute(
+            "INSERT INTO sessoes (usuario_id, token_hash, csrf, criada_em, expira_em)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (usuario_id, _hash_token(token), csrf,
+             _iso(agora), _iso(agora + timedelta(days=SESSAO_DIAS))),
+        )
+    return token, csrf
+
+
+def buscar_sessao(token):
+    """Usuário e empresa da sessão, ou None se inválida/expirada."""
+    if not token:
+        return None
+    with conectar() as conexao:
+        linha = conexao.execute(
+            "SELECT s.csrf, s.expira_em, u.id AS usuario_id, u.nome AS usuario_nome,"
+            "       u.email, u.papel, u.empresa_id, e.nome AS empresa_nome"
+            " FROM sessoes s"
+            " JOIN usuarios u ON u.id = s.usuario_id"
+            " JOIN empresas e ON e.id = u.empresa_id"
+            " WHERE s.token_hash = ? AND u.ativo = 1",
+            (_hash_token(token),),
+        ).fetchone()
+        if linha is None:
+            return None
+        if linha["expira_em"] <= _iso(_agora()):
+            conexao.execute("DELETE FROM sessoes WHERE token_hash = ?",
+                            (_hash_token(token),))
+            return None
+    return dict(linha)
+
+
+def encerrar_sessao(token):
+    if not token:
+        return
+    with conectar() as conexao:
+        conexao.execute("DELETE FROM sessoes WHERE token_hash = ?",
+                        (_hash_token(token),))
+
+
+# ---------- Tentativas de login ----------
+
+def registrar_tentativa_login(email):
+    with conectar() as conexao:
+        conexao.execute(
+            "INSERT INTO tentativas_login (email, tentado_em) VALUES (?, ?)",
+            (email, _iso(_agora())),
+        )
+
+
+def login_bloqueado(email):
+    limite = _iso(_agora() - timedelta(minutes=JANELA_TENTATIVAS_MINUTOS))
+    with conectar() as conexao:
+        total = conexao.execute(
+            "SELECT COUNT(*) FROM tentativas_login"
+            " WHERE email = ? AND tentado_em > ?",
+            (email, limite),
+        ).fetchone()[0]
+    return total >= MAX_TENTATIVAS_LOGIN
+
+
+def limpar_tentativas_login(email):
+    with conectar() as conexao:
+        conexao.execute("DELETE FROM tentativas_login WHERE email = ?", (email,))
+
+
+# ---------- Histórico de relatórios ----------
+
+def salvar_relatorio(empresa_id, usuario_id, nome_arquivo, resultado,
+                     unidade=""):
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "INSERT INTO relatorios (empresa_id, usuario_id, modelo, modelo_nome,"
+            " nome_arquivo, linhas_processadas, resultado_json, unidade,"
+            " criado_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (empresa_id, usuario_id, resultado["modelo"],
+             resultado["modelo_nome"], nome_arquivo,
+             resultado["linhas_processadas"],
+             json.dumps(resultado, ensure_ascii=False),
+             (unidade or "")[:80], _iso(_agora())),
+        )
+        return cursor.lastrowid
+
+
+def listar_relatorios(empresa_id, limite=50):
+    """Resumo do histórico da empresa, do mais recente para o mais antigo."""
+    with conectar() as conexao:
+        linhas = conexao.execute(
+            "SELECT r.id, r.modelo, r.modelo_nome, r.nome_arquivo, r.unidade,"
+            "       r.linhas_processadas, r.criado_em, u.nome AS usuario_nome"
+            " FROM relatorios r JOIN usuarios u ON u.id = r.usuario_id"
+            " WHERE r.empresa_id = ?"
+            " ORDER BY r.criado_em DESC, r.id DESC LIMIT ?",
+            (empresa_id, limite),
+        ).fetchall()
+    return [dict(linha) for linha in linhas]
+
+
+def buscar_relatorio(empresa_id, relatorio_id):
+    """Relatório completo, somente se pertencer à empresa da sessão."""
+    with conectar() as conexao:
+        linha = conexao.execute(
+            "SELECT id, modelo, nome_arquivo, criado_em, resultado_json"
+            " FROM relatorios WHERE id = ? AND empresa_id = ?",
+            (relatorio_id, empresa_id),
+        ).fetchone()
+    if linha is None:
+        return None
+    registro = dict(linha)
+    registro["resultado"] = json.loads(registro.pop("resultado_json"))
+    return registro
+
+
+def excluir_relatorio(empresa_id, relatorio_id):
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "DELETE FROM relatorios WHERE id = ? AND empresa_id = ?",
+            (relatorio_id, empresa_id),
+        )
+        return cursor.rowcount > 0
+
+
+def ultimos_relatorios_por_modelo(empresa_id):
+    """Resultado mais recente de cada modelo, para o painel de alertas."""
+    with conectar() as conexao:
+        linhas = conexao.execute(
+            "SELECT id, modelo, modelo_nome, criado_em, resultado_json"
+            " FROM relatorios WHERE empresa_id = ?"
+            " ORDER BY criado_em DESC, id DESC",
+            (empresa_id,),
+        ).fetchall()
+    ultimos = {}
+    for linha in linhas:
+        if linha["modelo"] not in ultimos:
+            registro = dict(linha)
+            registro["resultado"] = json.loads(registro.pop("resultado_json"))
+            ultimos[linha["modelo"]] = registro
+    return list(ultimos.values())
+
+
+# ---------- Equipe: papéis e convites ----------
+
+def listar_membros(empresa_id):
+    """Usuários ativos da empresa, donos primeiro."""
+    with conectar() as conexao:
+        linhas = conexao.execute(
+            "SELECT id, nome, email, papel, criado_em FROM usuarios"
+            " WHERE empresa_id = ? AND ativo = 1"
+            " ORDER BY CASE papel WHEN 'dono' THEN 0 WHEN 'membro' THEN 1"
+            " ELSE 2 END, nome",
+            (empresa_id,),
+        ).fetchall()
+    return [dict(linha) for linha in linhas]
+
+
+def buscar_membro(empresa_id, usuario_id):
+    with conectar() as conexao:
+        linha = conexao.execute(
+            "SELECT id, nome, email, papel FROM usuarios"
+            " WHERE id = ? AND empresa_id = ? AND ativo = 1",
+            (usuario_id, empresa_id),
+        ).fetchone()
+    return dict(linha) if linha else None
+
+
+def contar_donos(empresa_id):
+    with conectar() as conexao:
+        return conexao.execute(
+            "SELECT COUNT(*) FROM usuarios"
+            " WHERE empresa_id = ? AND papel = 'dono' AND ativo = 1",
+            (empresa_id,),
+        ).fetchone()[0]
+
+
+def alterar_papel(empresa_id, usuario_id, papel):
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "UPDATE usuarios SET papel = ?"
+            " WHERE id = ? AND empresa_id = ? AND ativo = 1",
+            (papel, usuario_id, empresa_id),
+        )
+        return cursor.rowcount > 0
+
+
+def remover_membro(empresa_id, usuario_id):
+    """Desativa o usuário e encerra as sessões dele.
+
+    O registro fica (desativado) para o histórico continuar mostrando
+    quem gerou cada relatório; o acesso é cortado na hora. Se a pessoa
+    for convidada de novo, a conta é reativada ao aceitar o convite.
+    """
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "UPDATE usuarios SET ativo = 0"
+            " WHERE id = ? AND empresa_id = ? AND ativo = 1",
+            (usuario_id, empresa_id),
+        )
+        if cursor.rowcount:
+            conexao.execute("DELETE FROM sessoes WHERE usuario_id = ?",
+                            (usuario_id,))
+        return cursor.rowcount > 0
+
+
+def criar_convite(empresa_id, email, papel, convidado_por):
+    """Cria o convite e devolve o token (só o resumo fica no banco).
+
+    Um convite novo para o mesmo e-mail na mesma empresa invalida o
+    anterior ainda pendente.
+    """
+    token = secrets.token_urlsafe(32)
+    agora = _agora()
+    with conectar() as conexao:
+        conexao.execute(
+            "UPDATE convites SET usado_em = ?"
+            " WHERE empresa_id = ? AND email = ? AND usado_em IS NULL",
+            (_iso(agora), empresa_id, email),
+        )
+        conexao.execute(
+            "INSERT INTO convites (empresa_id, email, papel, token_hash,"
+            " convidado_por, criado_em, expira_em)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (empresa_id, email, papel, _hash_token(token), convidado_por,
+             _iso(agora), _iso(agora + timedelta(days=CONVITE_DIAS))),
+        )
+    return token
+
+
+def listar_convites_pendentes(empresa_id):
+    with conectar() as conexao:
+        linhas = conexao.execute(
+            "SELECT id, email, papel, criado_em, expira_em FROM convites"
+            " WHERE empresa_id = ? AND usado_em IS NULL AND expira_em > ?"
+            " ORDER BY criado_em DESC",
+            (empresa_id, _iso(_agora())),
+        ).fetchall()
+    return [dict(linha) for linha in linhas]
+
+
+def cancelar_convite(empresa_id, convite_id):
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "UPDATE convites SET usado_em = ?"
+            " WHERE id = ? AND empresa_id = ? AND usado_em IS NULL",
+            (_iso(_agora()), convite_id, empresa_id),
+        )
+        return cursor.rowcount > 0
+
+
+def aceitar_convite(token, nome, senha_hash):
+    """Aceita o convite criando (ou reativando) o usuário na empresa.
+
+    Devolve (usuario_id, empresa_id, empresa_nome, email, papel) ou
+    None se o convite não existe, expirou ou já foi usado. Levanta
+    ValueError se o e-mail já pertence a uma conta ativa.
+    """
+    agora = _agora()
+    with conectar() as conexao:
+        convite = conexao.execute(
+            "SELECT c.id, c.empresa_id, c.email, c.papel, c.expira_em,"
+            "       e.nome AS empresa_nome"
+            " FROM convites c JOIN empresas e ON e.id = c.empresa_id"
+            " WHERE c.token_hash = ? AND c.usado_em IS NULL",
+            (_hash_token(token),),
+        ).fetchone()
+        if convite is None or convite["expira_em"] <= _iso(agora):
+            return None
+        existente = conexao.execute(
+            "SELECT id, ativo FROM usuarios WHERE email = ?",
+            (convite["email"],),
+        ).fetchone()
+        if existente is not None and existente["ativo"]:
+            raise ValueError("email_em_uso")
+        if existente is not None:
+            # Conta desativada (removida antes): reativa na empresa do
+            # convite, com o papel convidado e a senha nova.
+            usuario_id = existente["id"]
+            conexao.execute(
+                "UPDATE usuarios SET empresa_id = ?, nome = ?,"
+                " senha_hash = ?, papel = ?, ativo = 1 WHERE id = ?",
+                (convite["empresa_id"], nome, senha_hash,
+                 convite["papel"], usuario_id),
+            )
+            conexao.execute("DELETE FROM sessoes WHERE usuario_id = ?",
+                            (usuario_id,))
+        else:
+            cursor = conexao.execute(
+                "INSERT INTO usuarios (empresa_id, nome, email,"
+                " senha_hash, papel, ativo, criado_em)"
+                " VALUES (?, ?, ?, ?, ?, 1, ?)",
+                (convite["empresa_id"], nome, convite["email"],
+                 senha_hash, convite["papel"], _iso(agora)),
+            )
+            usuario_id = cursor.lastrowid
+        conexao.execute("UPDATE convites SET usado_em = ? WHERE id = ?",
+                        (_iso(agora), convite["id"]))
+    return (usuario_id, convite["empresa_id"], convite["empresa_nome"],
+            convite["email"], convite["papel"])
+
+
+# ---------- Recuperação de senha ----------
+
+def contar_recuperacoes_recentes(usuario_id):
+    limite = _iso(_agora() - timedelta(hours=1))
+    with conectar() as conexao:
+        return conexao.execute(
+            "SELECT COUNT(*) FROM recuperacoes_senha"
+            " WHERE usuario_id = ? AND criado_em > ?",
+            (usuario_id, limite),
+        ).fetchone()[0]
+
+
+def criar_recuperacao(usuario_id):
+    """Token de uso único, válido por RECUPERACAO_HORAS.
+
+    Pedir um novo invalida os anteriores ainda não usados.
+    """
+    token = secrets.token_urlsafe(32)
+    agora = _agora()
+    with conectar() as conexao:
+        conexao.execute(
+            "UPDATE recuperacoes_senha SET usado_em = ?"
+            " WHERE usuario_id = ? AND usado_em IS NULL",
+            (_iso(agora), usuario_id),
+        )
+        conexao.execute(
+            "INSERT INTO recuperacoes_senha (usuario_id, token_hash,"
+            " criado_em, expira_em) VALUES (?, ?, ?, ?)",
+            (usuario_id, _hash_token(token), _iso(agora),
+             _iso(agora + timedelta(hours=RECUPERACAO_HORAS))),
+        )
+    return token
+
+
+def concluir_recuperacao(token, senha_hash):
+    """Troca a senha se o token for válido; encerra todas as sessões."""
+    agora = _agora()
+    with conectar() as conexao:
+        linha = conexao.execute(
+            "SELECT r.id, r.usuario_id, r.expira_em, u.email, u.nome,"
+            " u.empresa_id"
+            " FROM recuperacoes_senha r"
+            " JOIN usuarios u ON u.id = r.usuario_id"
+            " WHERE r.token_hash = ? AND r.usado_em IS NULL AND u.ativo = 1",
+            (_hash_token(token),),
+        ).fetchone()
+        if linha is None or linha["expira_em"] <= _iso(agora):
+            return False
+        conexao.execute("UPDATE usuarios SET senha_hash = ? WHERE id = ?",
+                        (senha_hash, linha["usuario_id"]))
+        conexao.execute(
+            "UPDATE recuperacoes_senha SET usado_em = ? WHERE id = ?",
+            (_iso(agora), linha["id"]))
+        # Senha trocada: nenhuma sessão antiga continua valendo.
+        conexao.execute("DELETE FROM sessoes WHERE usuario_id = ?",
+                        (linha["usuario_id"],))
+        conexao.execute("DELETE FROM tentativas_login WHERE email = ?",
+                        (linha["email"],))
+    return {"usuario_id": linha["usuario_id"], "nome": linha["nome"],
+            "empresa_id": linha["empresa_id"]}
+
+
+# ---------- Agendamento de relatório por e-mail ----------
+
+def obter_agendamento(empresa_id):
+    with conectar() as conexao:
+        linha = conexao.execute(
+            "SELECT empresa_id, ativo, dia_semana, hora, email_destino,"
+            " ultimo_envio_em FROM agendamentos WHERE empresa_id = ?",
+            (empresa_id,),
+        ).fetchone()
+    if linha is None:
+        return {"empresa_id": empresa_id, "ativo": 0, "dia_semana": 0,
+                "hora": "08:00", "email_destino": "",
+                "ultimo_envio_em": None}
+    return dict(linha)
+
+
+def salvar_agendamento(empresa_id, ativo, dia_semana, hora, email_destino):
+    with conectar() as conexao:
+        conexao.execute(
+            "INSERT INTO agendamentos (empresa_id, ativo, dia_semana,"
+            " hora, email_destino, atualizado_em) VALUES (?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT(empresa_id) DO UPDATE SET ativo = excluded.ativo,"
+            " dia_semana = excluded.dia_semana, hora = excluded.hora,"
+            " email_destino = excluded.email_destino,"
+            " atualizado_em = excluded.atualizado_em",
+            (empresa_id, 1 if ativo else 0, dia_semana, hora,
+             email_destino, _iso(_agora())),
+        )
+    return obter_agendamento(empresa_id)
+
+
+def listar_agendamentos_ativos():
+    with conectar() as conexao:
+        linhas = conexao.execute(
+            "SELECT a.empresa_id, a.dia_semana, a.hora, a.email_destino,"
+            " a.ultimo_envio_em, e.nome AS empresa_nome"
+            " FROM agendamentos a JOIN empresas e ON e.id = a.empresa_id"
+            " WHERE a.ativo = 1 AND a.email_destino <> ''",
+        ).fetchall()
+    return [dict(linha) for linha in linhas]
+
+
+def registrar_envio_agendamento(empresa_id, quando_iso):
+    with conectar() as conexao:
+        conexao.execute(
+            "UPDATE agendamentos SET ultimo_envio_em = ?"
+            " WHERE empresa_id = ?",
+            (quando_iso, empresa_id),
+        )
+
+
+# ---------- Metas (meta x realizado) ----------
+
+def definir_meta(empresa_id, modelo, indicador, valor_meta):
+    agora = _iso(_agora())
+    with conectar() as conexao:
+        conexao.execute(
+            "INSERT INTO metas (empresa_id, modelo, indicador, valor_meta,"
+            " criado_em, atualizado_em) VALUES (?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT(empresa_id, modelo, indicador) DO UPDATE SET"
+            " valor_meta = excluded.valor_meta,"
+            " atualizado_em = excluded.atualizado_em",
+            (empresa_id, modelo, indicador, valor_meta, agora, agora),
+        )
+    return listar_metas(empresa_id)
+
+
+def listar_metas(empresa_id):
+    with conectar() as conexao:
+        linhas = conexao.execute(
+            "SELECT id, modelo, indicador, valor_meta, atualizado_em"
+            " FROM metas WHERE empresa_id = ? ORDER BY modelo, indicador",
+            (empresa_id,),
+        ).fetchall()
+    return [dict(linha) for linha in linhas]
+
+
+def excluir_meta(empresa_id, meta_id):
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "DELETE FROM metas WHERE id = ? AND empresa_id = ?",
+            (meta_id, empresa_id),
+        )
+        return cursor.rowcount > 0
+
+
+# ---------- Comparar filiais/unidades ----------
+
+def ultimos_relatorios_por_unidade(empresa_id, modelo):
+    """Relatório mais recente de cada unidade, num modelo só."""
+    with conectar() as conexao:
+        linhas = conexao.execute(
+            "SELECT id, unidade, modelo_nome, criado_em, resultado_json"
+            " FROM relatorios WHERE empresa_id = ? AND modelo = ?"
+            " AND unidade <> '' ORDER BY criado_em DESC, id DESC",
+            (empresa_id, modelo),
+        ).fetchall()
+    ultimos = {}
+    for linha in linhas:
+        if linha["unidade"] not in ultimos:
+            registro = dict(linha)
+            registro["resultado"] = json.loads(registro.pop("resultado_json"))
+            ultimos[linha["unidade"]] = registro
+    return sorted(ultimos.values(), key=lambda r: r["unidade"].lower())
+
+
+def unidades_da_empresa(empresa_id):
+    with conectar() as conexao:
+        linhas = conexao.execute(
+            "SELECT DISTINCT unidade FROM relatorios"
+            " WHERE empresa_id = ? AND unidade <> '' ORDER BY unidade",
+            (empresa_id,),
+        ).fetchall()
+    return [linha[0] for linha in linhas]
+
+
+# ---------- Auditoria de ações ----------
+
+def registrar_auditoria(empresa_id, usuario_id, usuario_nome, acao,
+                        detalhe=""):
+    """Registra quem fez o quê e quando. Nunca gravar token ou senha."""
+    with conectar() as conexao:
+        conexao.execute(
+            "INSERT INTO auditoria (empresa_id, usuario_id, usuario_nome,"
+            " acao, detalhe, criado_em) VALUES (?, ?, ?, ?, ?, ?)",
+            (empresa_id, usuario_id, (usuario_nome or "")[:120], acao,
+             (detalhe or "")[:300], _iso(_agora())),
+        )
+
+
+def listar_auditoria(empresa_id, limite=100):
+    with conectar() as conexao:
+        linhas = conexao.execute(
+            "SELECT id, usuario_nome, acao, detalhe, criado_em"
+            " FROM auditoria WHERE empresa_id = ?"
+            " ORDER BY criado_em DESC, id DESC LIMIT ?",
+            (empresa_id, limite),
+        ).fetchall()
+    return [dict(linha) for linha in linhas]

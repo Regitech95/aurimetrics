@@ -27,6 +27,8 @@ async function buscarComTimeout(endereco, opcoes, limiteMs) {
 // Se o caminho relativo não responder (frontend sem proxy), tenta o
 // mesmo host na porta 5000 antes de desistir.
 async function chamarApi(caminho, opcoes = {}, limiteMs = 60000) {
+  // credentials: envia o cookie de sessão junto com cada pedido.
+  opcoes = { credentials: "include", ...opcoes };
   try {
     const resposta = await buscarComTimeout(API_BASE + caminho, opcoes, limiteMs);
     if (![404, 502, 503, 504].includes(resposta.status) || !API_RESERVA) {
@@ -65,6 +67,12 @@ let arquivoSelecionado = null;
 let modelosDisponiveis = [];
 let graficosAtivos = [];
 let ultimoResultado = null;
+let tokenCsrf = "";
+let modoAcesso = "entrar";
+
+function cabecalhosCsrf(extra = {}) {
+  return { ...extra, "X-CSRF-Token": tokenCsrf };
+}
 
 const el = (id) => document.getElementById(id);
 
@@ -194,10 +202,12 @@ async function gerarDashboard() {
   const formulario = new FormData();
   formulario.append("planilha", arquivoSelecionado);
   formulario.append("modelo", modeloSelecionado);
+  formulario.append("unidade", el("unidade").value.trim());
 
   try {
     const resposta = await chamarApi("/api/processar", {
       method: "POST",
+      headers: cabecalhosCsrf(),
       body: formulario,
     }, 120000);
     const dados = await resposta.json().catch(() => ({}));
@@ -205,8 +215,13 @@ async function gerarDashboard() {
       mostrarMensagem(dados.erro || "Não foi possível processar a planilha.", "erro");
       return;
     }
-    mostrarMensagem("Dashboard gerado com sucesso.", "sucesso");
+    mostrarMensagem(dados.aviso_historico ||
+                    "Dashboard gerado e salvo no histórico.", "sucesso");
     desenharDashboard(dados);
+    carregarHistorico();
+    carregarAlertas();
+    carregarMetas();
+    carregarAuditoria();
   } catch (erro) {
     marcarStatusServidor(false);
     mostrarMensagem(mensagemFalhaServidor(erro, "gerar o dashboard"), "erro");
@@ -303,7 +318,7 @@ async function baixarPdf() {
   try {
     const resposta = await chamarApi("/api/relatorio-pdf", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: cabecalhosCsrf({ "Content-Type": "application/json" }),
       body: JSON.stringify(ultimoResultado),
     }, 60000);
     if (!resposta.ok) {
@@ -335,6 +350,10 @@ function desenharDashboard(dados) {
   el("titulo-resultado").textContent = `Dashboard — ${dados.modelo_nome}`;
   el("resultado-info").textContent =
     `${dados.linhas_processadas} linhas processadas da sua planilha`;
+
+  desenharAlertas(el("alertas-resultado"), dados.alertas || []);
+  desenharComparacao(dados.comparacao || []);
+  desenharAnalises(dados.analises || []);
 
   const caixaKpis = el("kpis");
   caixaKpis.innerHTML = "";
@@ -433,5 +452,948 @@ function desenharTabela(tabela) {
   elemento.appendChild(corpo);
 }
 
+// ---------- Alertas e comparação de períodos ----------
+
+function desenharAlertas(caixa, alertas) {
+  caixa.innerHTML = "";
+  caixa.hidden = !alertas.length;
+  for (const alerta of alertas) {
+    const cartao = document.createElement("div");
+    cartao.className = "alerta " + alerta.nivel;
+    cartao.innerHTML = "<h3></h3><p></p>";
+    cartao.querySelector("h3").textContent =
+      (alerta.nivel === "critico" ? "🔴 " : "🟡 ") + alerta.titulo;
+    cartao.querySelector("p").textContent = alerta.descricao;
+    if (alerta.itens && alerta.itens.length) {
+      const lista = document.createElement("ul");
+      for (const item of alerta.itens) {
+        const li = document.createElement("li");
+        li.textContent = item;
+        lista.appendChild(li);
+      }
+      cartao.appendChild(lista);
+    }
+    if (alerta.modelo_nome) {
+      const origem = document.createElement("p");
+      origem.className = "alerta-origem";
+      origem.textContent = `Área: ${alerta.modelo_nome}`;
+      cartao.appendChild(origem);
+    }
+    caixa.appendChild(cartao);
+  }
+}
+
+function desenharComparacao(comparacoes) {
+  const caixa = el("comparacao");
+  caixa.innerHTML = "";
+  caixa.hidden = !comparacoes.length;
+  for (const comp of comparacoes) {
+    const cartao = document.createElement("div");
+    cartao.className = "comparacao-cartao";
+    const seta = comp.direcao === "subiu" ? "▲" :
+                 comp.direcao === "caiu" ? "▼" : "■";
+    const variacao = comp.variacao_percentual === null
+      ? "sem base no mês anterior"
+      : `${seta} ${Math.abs(comp.variacao_percentual).toLocaleString("pt-BR")}%`;
+    cartao.innerHTML =
+      `<div class="kpi-rotulo"></div>
+       <div class="comparacao-valores"></div>
+       <div class="comparacao-variacao"></div>`;
+    cartao.querySelector(".kpi-rotulo").textContent =
+      `${comp.rotulo} — ${comp.periodo_atual} x ${comp.periodo_anterior}`;
+    cartao.querySelector(".comparacao-valores").textContent =
+      `${formatarValor(comp.valor_atual, comp.formato)} neste mês, ` +
+      `${formatarValor(comp.valor_anterior, comp.formato)} no mês anterior`;
+    const elementoVariacao = cartao.querySelector(".comparacao-variacao");
+    elementoVariacao.textContent = variacao;
+    elementoVariacao.classList.add(comp.direcao);
+    caixa.appendChild(cartao);
+  }
+}
+
+async function carregarAlertas() {
+  try {
+    const resposta = await chamarApi("/api/alertas", {}, 15000);
+    if (!resposta.ok) return;
+    const alertas = (await resposta.json()).alertas;
+    el("painel-alertas").hidden = !alertas.length;
+    desenharAlertas(el("lista-alertas"), alertas);
+  } catch (erro) { /* painel de alertas é complementar */ }
+}
+
+// ---------- Histórico ----------
+
+function formatarDataHora(iso) {
+  const data = new Date(iso);
+  return data.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+}
+
+async function carregarHistorico() {
+  const caixa = el("lista-historico");
+  try {
+    const resposta = await chamarApi("/api/historico", {}, 15000);
+    if (!resposta.ok) return;
+    const relatorios = (await resposta.json()).relatorios;
+    caixa.innerHTML = "";
+    if (!relatorios.length) {
+      caixa.innerHTML = `<p class="historico-vazio">Nenhum relatório salvo ainda.
+        Gere o primeiro dashboard e ele aparece aqui.</p>`;
+      return;
+    }
+    for (const relatorio of relatorios) {
+      const item = document.createElement("div");
+      item.className = "historico-item";
+      item.innerHTML =
+        `<div class="historico-info"><strong></strong><span></span></div>
+         <button class="btn btn-secundario" type="button">Abrir</button>
+         <button class="btn btn-secundario" type="button">Excluir</button>`;
+      item.querySelector("strong").textContent =
+        `${relatorio.modelo_nome} — ${relatorio.nome_arquivo}` +
+        (relatorio.unidade ? ` · ${relatorio.unidade}` : "");
+      item.querySelector("span").textContent =
+        `${formatarDataHora(relatorio.criado_em)} · ` +
+        `${relatorio.linhas_processadas} linhas · por ${relatorio.usuario_nome}`;
+      const [btnAbrir, btnExcluir] = item.querySelectorAll("button");
+      btnAbrir.addEventListener("click", () => abrirRelatorio(relatorio.id));
+      btnExcluir.hidden = meuPapel !== "dono";
+      btnExcluir.addEventListener("click", () => excluirRelatorio(relatorio.id));
+      caixa.appendChild(item);
+    }
+  } catch (erro) { /* histórico recarrega na próxima ação */ }
+}
+
+async function abrirRelatorio(id) {
+  try {
+    const resposta = await chamarApi(`/api/historico/${id}`, {}, 30000);
+    const dados = await resposta.json().catch(() => ({}));
+    if (!resposta.ok) {
+      mostrarMensagem(dados.erro || "Não consegui abrir o relatório.", "erro");
+      return;
+    }
+    mostrarMensagem("Relatório do histórico aberto.", "sucesso");
+    desenharDashboard(dados);
+  } catch (erro) {
+    mostrarMensagem(mensagemFalhaServidor(erro, "abrir o relatório"), "erro");
+  }
+}
+
+async function excluirRelatorio(id) {
+  if (!window.confirm("Excluir este relatório do histórico?")) return;
+  try {
+    const resposta = await chamarApi(`/api/historico/${id}`, {
+      method: "DELETE", headers: cabecalhosCsrf(),
+    }, 15000);
+    if (!resposta.ok) {
+      const dados = await resposta.json().catch(() => ({}));
+      mostrarMensagem(dados.erro || "Não consegui excluir.", "erro");
+      return;
+    }
+    mostrarMensagem("Relatório excluído do histórico.", "sucesso");
+    carregarHistorico();
+    carregarAlertas();
+  } catch (erro) {
+    mostrarMensagem(mensagemFalhaServidor(erro, "excluir o relatório"), "erro");
+  }
+}
+
+// ---------- Acesso (login e cadastro da empresa) ----------
+
+function mostrarMensagemAcesso(texto, tipo = "") {
+  const mensagem = el("mensagem-acesso");
+  mensagem.textContent = texto;
+  mensagem.className = "mensagem " + tipo;
+}
+
+function trocarModoAcesso(modo) {
+  modoAcesso = modo;
+  const criando = modo === "criar";
+  el("aba-entrar").classList.toggle("selecionada", !criando);
+  el("aba-criar").classList.toggle("selecionada", criando);
+  el("aba-entrar").setAttribute("aria-selected", !criando);
+  el("aba-criar").setAttribute("aria-selected", criando);
+  el("campo-empresa").hidden = !criando;
+  el("campo-nome").hidden = !criando;
+  el("ajuda-senha").hidden = !criando;
+  el("acesso-senha").autocomplete = criando ? "new-password" : "current-password";
+  el("btn-acesso").textContent = criando ? "Criar conta e entrar" : "Entrar";
+  el("titulo-acesso").textContent = criando
+    ? "Crie a conta da sua empresa" : "Entre na sua empresa";
+  mostrarMensagemAcesso("");
+}
+
+function mostrarAreaEmpresa(dados) {
+  tokenCsrf = dados.csrf || tokenCsrf;
+  meuPapel = dados.usuario.papel || "dono";
+  el("painel-acesso").hidden = true;
+  el("area-empresa").hidden = false;
+  el("topo-usuario").hidden = false;
+  el("topo-empresa").textContent =
+    `${dados.empresa.nome} · ${dados.usuario.nome} (${meuPapel})`;
+  // Leitor só consulta: o painel de envio some para ele.
+  el("painel-envio").hidden = meuPapel === "leitor";
+  carregarModelos();
+  carregarHistorico();
+  carregarAlertas();
+  carregarEquipe();
+  carregarAgendamento();
+  carregarMetas();
+  carregarAuditoria();
+}
+
+function mostrarTelaAcesso() {
+  tokenCsrf = "";
+  el("painel-acesso").hidden = false;
+  el("form-acesso").hidden = false;
+  el("form-token").hidden = true;
+  document.querySelector(".acesso-abas").hidden = false;
+  el("area-empresa").hidden = true;
+  el("topo-usuario").hidden = true;
+}
+
+async function enviarAcesso(evento) {
+  evento.preventDefault();
+  const botao = el("btn-acesso");
+  botao.disabled = true;
+  mostrarMensagemAcesso("Um momento...", "carregando");
+  const corpo = {
+    email: el("acesso-email").value.trim(),
+    senha: el("acesso-senha").value,
+  };
+  if (modoAcesso === "criar") {
+    corpo.empresa = el("acesso-empresa").value.trim();
+    corpo.nome = el("acesso-nome").value.trim();
+  }
+  try {
+    const resposta = await chamarApi(
+      modoAcesso === "criar" ? "/api/cadastro" : "/api/login",
+      { method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(corpo) },
+      30000);
+    const dados = await resposta.json().catch(() => ({}));
+    if (!resposta.ok) {
+      mostrarMensagemAcesso(
+        dados.erro || "Não foi possível entrar. Confira os dados.", "erro");
+      return;
+    }
+    el("acesso-senha").value = "";
+    mostrarAreaEmpresa(dados);
+  } catch (erro) {
+    marcarStatusServidor(false);
+    mostrarMensagemAcesso(mensagemFalhaServidor(erro, "entrar"), "erro");
+  } finally {
+    botao.disabled = false;
+  }
+}
+
+async function sair() {
+  try {
+    await chamarApi("/api/sair", {
+      method: "POST", headers: cabecalhosCsrf(),
+    }, 15000);
+  } catch (erro) { /* mesmo sem resposta, volta para a tela de acesso */ }
+  mostrarTelaAcesso();
+}
+
+async function verificarSessao() {
+  if (verificarTokenNaUrl()) {
+    mostrarTelaAcesso();
+    el("form-acesso").hidden = true;
+    document.querySelector(".acesso-abas").hidden = true;
+    el("form-token").hidden = false;
+    carregarModelos();
+    return;
+  }
+  try {
+    const resposta = await chamarApi("/api/eu", {}, 15000);
+    marcarStatusServidor(true);
+    if (resposta.ok) {
+      mostrarAreaEmpresa(await resposta.json());
+      return;
+    }
+  } catch (erro) {
+    marcarStatusServidor(false);
+  }
+  mostrarTelaAcesso();
+  carregarModelos();
+}
+
+function configurarAcesso() {
+  el("aba-entrar").addEventListener("click", () => trocarModoAcesso("entrar"));
+  el("aba-criar").addEventListener("click", () => trocarModoAcesso("criar"));
+  el("form-acesso").addEventListener("submit", enviarAcesso);
+  el("btn-sair").addEventListener("click", sair);
+}
+
 configurarEnvio();
-carregarModelos();
+configurarAcesso();
+configurarEquipeAgendamento();
+configurarMetasUnidadesTv();
+verificarSessao();
+
+// ---------- Equipe, agendamento, recuperação e exportações ----------
+
+let meuPapel = "";
+let meuId = null;
+
+async function baixarRelatorio(rota, nomeArquivo, rotulo) {
+  if (!ultimoResultado) return;
+  try {
+    const resposta = await chamarApi(rota, {
+      method: "POST",
+      headers: cabecalhosCsrf({ "Content-Type": "application/json" }),
+      body: JSON.stringify(ultimoResultado),
+    }, 60000);
+    if (!resposta.ok) {
+      const dados = await resposta.json().catch(() => ({}));
+      mostrarMensagem(dados.erro || `Não foi possível gerar ${rotulo}.`, "erro");
+      return;
+    }
+    const arquivo = await resposta.blob();
+    const endereco = URL.createObjectURL(arquivo);
+    const link = document.createElement("a");
+    link.href = endereco;
+    link.download = nomeArquivo;
+    link.click();
+    URL.revokeObjectURL(endereco);
+    mostrarMensagem(`Relatório ${rotulo} baixado.`, "sucesso");
+  } catch (erro) {
+    marcarStatusServidor(false);
+    mostrarMensagem(mensagemFalhaServidor(erro, `gerar ${rotulo}`), "erro");
+  }
+}
+
+function mensagemEquipe(texto, tipo = "") {
+  const mensagem = el("mensagem-equipe");
+  mensagem.textContent = texto;
+  mensagem.className = "mensagem " + tipo;
+}
+
+async function carregarEquipe() {
+  try {
+    const resposta = await chamarApi("/api/equipe", {}, 15000);
+    if (!resposta.ok) return;
+    const dados = await resposta.json();
+    meuId = dados.meu_id;
+    const souDono = meuPapel === "dono";
+    el("form-convite").hidden = !souDono;
+    const caixa = el("lista-equipe");
+    caixa.innerHTML = "";
+    for (const membro of dados.membros) {
+      const item = document.createElement("div");
+      item.className = "historico-item";
+      item.innerHTML =
+        `<div class="historico-info"><strong></strong><span></span></div>`;
+      item.querySelector("strong").textContent =
+        membro.nome + (membro.id === meuId ? " (você)" : "");
+      item.querySelector("span").innerHTML =
+        `${membro.email} · <span class="equipe-papel">${membro.papel}</span>`;
+      if (souDono && membro.id !== meuId) {
+        const seletor = document.createElement("select");
+        seletor.setAttribute("aria-label", `Papel de ${membro.nome}`);
+        for (const papel of ["dono", "membro", "leitor"]) {
+          const opcao = document.createElement("option");
+          opcao.value = papel;
+          opcao.textContent = papel;
+          opcao.selected = papel === membro.papel;
+          seletor.appendChild(opcao);
+        }
+        seletor.addEventListener("change", () =>
+          alterarPapel(membro.id, seletor.value));
+        const btnRemover = document.createElement("button");
+        btnRemover.className = "btn btn-secundario";
+        btnRemover.type = "button";
+        btnRemover.textContent = "Remover";
+        btnRemover.addEventListener("click", () => removerMembro(membro));
+        item.append(seletor, btnRemover);
+      }
+      caixa.appendChild(item);
+    }
+    const caixaConvites = el("convites-pendentes");
+    caixaConvites.innerHTML = "";
+    for (const convite of dados.convites || []) {
+      const item = document.createElement("div");
+      item.className = "historico-item";
+      item.innerHTML =
+        `<div class="historico-info"><strong></strong><span></span></div>
+         <button class="btn btn-secundario" type="button">Cancelar convite</button>`;
+      item.querySelector("strong").textContent = convite.email;
+      item.querySelector("span").textContent =
+        `Convite pendente · papel ${convite.papel} · expira em ` +
+        formatarDataHora(convite.expira_em);
+      item.querySelector("button").addEventListener("click", () =>
+        cancelarConvite(convite.id));
+      caixaConvites.appendChild(item);
+    }
+  } catch (erro) { /* equipe recarrega na próxima ação */ }
+}
+
+async function alterarPapel(usuarioId, papel) {
+  try {
+    const resposta = await chamarApi(`/api/equipe/${usuarioId}`, {
+      method: "PATCH",
+      headers: cabecalhosCsrf({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ papel }),
+    }, 15000);
+    const dados = await resposta.json().catch(() => ({}));
+    mensagemEquipe(resposta.ok ? "Papel atualizado." :
+                   dados.erro || "Não consegui alterar o papel.",
+                   resposta.ok ? "sucesso" : "erro");
+  } catch (erro) {
+    mensagemEquipe(mensagemFalhaServidor(erro, "alterar o papel"), "erro");
+  }
+  carregarEquipe();
+}
+
+async function removerMembro(membro) {
+  if (!window.confirm(`Remover ${membro.nome} da empresa? ` +
+                      "O acesso dela é cortado na hora.")) return;
+  try {
+    const resposta = await chamarApi(`/api/equipe/${membro.id}`, {
+      method: "DELETE", headers: cabecalhosCsrf(),
+    }, 15000);
+    const dados = await resposta.json().catch(() => ({}));
+    mensagemEquipe(resposta.ok ? "Pessoa removida da empresa." :
+                   dados.erro || "Não consegui remover.",
+                   resposta.ok ? "sucesso" : "erro");
+  } catch (erro) {
+    mensagemEquipe(mensagemFalhaServidor(erro, "remover"), "erro");
+  }
+  carregarEquipe();
+}
+
+async function cancelarConvite(conviteId) {
+  try {
+    await chamarApi(`/api/equipe/convites/${conviteId}`, {
+      method: "DELETE", headers: cabecalhosCsrf(),
+    }, 15000);
+    mensagemEquipe("Convite cancelado.", "sucesso");
+  } catch (erro) {
+    mensagemEquipe(mensagemFalhaServidor(erro, "cancelar o convite"), "erro");
+  }
+  carregarEquipe();
+}
+
+async function enviarConvite(evento) {
+  evento.preventDefault();
+  const email = el("convite-email").value.trim();
+  const papel = el("convite-papel").value;
+  try {
+    const resposta = await chamarApi("/api/equipe/convites", {
+      method: "POST",
+      headers: cabecalhosCsrf({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ email, papel }),
+    }, 30000);
+    const dados = await resposta.json().catch(() => ({}));
+    if (!resposta.ok) {
+      mensagemEquipe(dados.erro || "Não consegui criar o convite.", "erro");
+      return;
+    }
+    el("convite-email").value = "";
+    mensagemEquipe(dados.email_enviado
+      ? `Convite enviado para ${email}.`
+      : "Convite criado, mas o envio de e-mail ainda não está ligado " +
+        "no servidor. Avise a pessoa e configure o SMTP (ver README).",
+      dados.email_enviado ? "sucesso" : "erro");
+  } catch (erro) {
+    mensagemEquipe(mensagemFalhaServidor(erro, "enviar o convite"), "erro");
+  }
+  carregarEquipe();
+}
+
+function mensagemAgendamento(texto, tipo = "") {
+  const mensagem = el("mensagem-agendamento");
+  mensagem.textContent = texto;
+  mensagem.className = "mensagem " + tipo;
+}
+
+async function carregarAgendamento() {
+  try {
+    const resposta = await chamarApi("/api/agendamento", {}, 15000);
+    if (!resposta.ok) return;
+    const agendamento = (await resposta.json()).agendamento;
+    el("agendamento-ativo").checked = agendamento.ativo;
+    el("agendamento-dia").value = String(agendamento.dia_semana);
+    el("agendamento-hora").value = agendamento.hora;
+    el("agendamento-email").value = agendamento.email_destino || "";
+    const souDono = meuPapel === "dono";
+    for (const id of ["agendamento-ativo", "agendamento-dia",
+                      "agendamento-hora", "agendamento-email",
+                      "btn-agendamento"]) {
+      el(id).disabled = !souDono;
+    }
+    if (agendamento.ultimo_envio_em) {
+      mensagemAgendamento("Último envio: " +
+                          formatarDataHora(agendamento.ultimo_envio_em));
+    }
+  } catch (erro) { /* agendamento recarrega na próxima ação */ }
+}
+
+async function salvarAgendamento(evento) {
+  evento.preventDefault();
+  try {
+    const resposta = await chamarApi("/api/agendamento", {
+      method: "PUT",
+      headers: cabecalhosCsrf({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        ativo: el("agendamento-ativo").checked,
+        dia_semana: Number(el("agendamento-dia").value),
+        hora: el("agendamento-hora").value,
+        email_destino: el("agendamento-email").value.trim(),
+      }),
+    }, 15000);
+    const dados = await resposta.json().catch(() => ({}));
+    mensagemAgendamento(resposta.ok ? "Agendamento salvo." :
+                        dados.erro || "Não consegui salvar.",
+                        resposta.ok ? "sucesso" : "erro");
+  } catch (erro) {
+    mensagemAgendamento(mensagemFalhaServidor(erro, "salvar"), "erro");
+  }
+}
+
+// Link de convite (?convite=...) ou de recuperação (?recuperar=...)
+let tokenUrl = null;
+let tipoTokenUrl = null;
+
+function verificarTokenNaUrl() {
+  const parametros = new URLSearchParams(window.location.search);
+  if (parametros.get("convite")) {
+    tipoTokenUrl = "convite";
+    tokenUrl = parametros.get("convite");
+    el("titulo-acesso").textContent = "Aceite o convite da empresa";
+    el("token-ajuda").textContent =
+      "Você foi convidado(a) para uma empresa no Aurimetrics. " +
+      "Informe seu nome e crie a sua senha para entrar.";
+    el("campo-token-nome").hidden = false;
+    el("btn-token").textContent = "Aceitar convite e entrar";
+  } else if (parametros.get("recuperar")) {
+    tipoTokenUrl = "recuperar";
+    tokenUrl = parametros.get("recuperar");
+    el("titulo-acesso").textContent = "Crie uma senha nova";
+    el("token-ajuda").textContent =
+      "Este link vale por 1 hora e só pode ser usado uma vez.";
+    el("btn-token").textContent = "Salvar senha nova";
+  } else {
+    return false;
+  }
+  el("form-acesso").hidden = true;
+  document.querySelector(".acesso-abas").hidden = true;
+  el("form-token").hidden = false;
+  return true;
+}
+
+async function enviarToken(evento) {
+  evento.preventDefault();
+  const mensagem = el("mensagem-token");
+  const corpo = { token: tokenUrl, senha: el("token-senha").value };
+  if (tipoTokenUrl === "convite") corpo.nome = el("token-nome").value.trim();
+  try {
+    const resposta = await chamarApi(
+      tipoTokenUrl === "convite" ? "/api/convites/aceitar"
+                                 : "/api/redefinir-senha",
+      { method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(corpo) },
+      30000);
+    const dados = await resposta.json().catch(() => ({}));
+    if (!resposta.ok) {
+      mensagem.textContent = dados.erro || "Não foi possível concluir.";
+      mensagem.className = "mensagem erro";
+      return;
+    }
+    // Limpa o token da barra de endereço: ele não fica no histórico.
+    window.history.replaceState(null, "", window.location.pathname);
+    el("token-senha").value = "";
+    if (tipoTokenUrl === "convite") {
+      el("form-token").hidden = true;
+      mostrarAreaEmpresa(dados);
+    } else {
+      el("form-token").hidden = true;
+      el("form-acesso").hidden = false;
+      document.querySelector(".acesso-abas").hidden = false;
+      mostrarMensagemAcesso("Senha redefinida. Entre com a senha nova.",
+                            "sucesso");
+    }
+  } catch (erro) {
+    mensagem.textContent = mensagemFalhaServidor(erro, "concluir");
+    mensagem.className = "mensagem erro";
+  }
+}
+
+async function esqueciSenha() {
+  const email = el("acesso-email").value.trim();
+  if (!email) {
+    mostrarMensagemAcesso("Informe o seu e-mail acima e clique de novo.",
+                          "erro");
+    el("acesso-email").focus();
+    return;
+  }
+  try {
+    const resposta = await chamarApi("/api/recuperar-senha", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    }, 30000);
+    const dados = await resposta.json().catch(() => ({}));
+    mostrarMensagemAcesso(dados.mensagem ||
+      "Se esse e-mail tiver conta, enviamos um link para redefinir a senha.",
+      "sucesso");
+  } catch (erro) {
+    mostrarMensagemAcesso(mensagemFalhaServidor(erro, "pedir o link"),
+                          "erro");
+  }
+}
+
+function configurarEquipeAgendamento() {
+  el("btn-excel").addEventListener("click", () =>
+    baixarRelatorio("/api/relatorio-excel", "relatorio-aurimetrics.xlsx",
+                    "em Excel"));
+  el("btn-apresentacao").addEventListener("click", () =>
+    baixarRelatorio("/api/relatorio-apresentacao",
+                    "relatorio-aurimetrics.pptx", "em slides"));
+  el("form-convite").addEventListener("submit", enviarConvite);
+  el("form-agendamento").addEventListener("submit", salvarAgendamento);
+  el("form-token").addEventListener("submit", enviarToken);
+  el("btn-esqueci").addEventListener("click", esqueciSenha);
+}
+
+// ---------- Metas, unidades, Google Sheets, auditoria e painel TV ----------
+
+function preencherSeletoresModelo() {
+  for (const id of ["meta-modelo", "unidades-modelo"]) {
+    const seletor = el(id);
+    if (!seletor || seletor.options.length) continue;
+    for (const modelo of modelosDisponiveis) {
+      const opcao = document.createElement("option");
+      opcao.value = modelo.id;
+      opcao.textContent = modelo.nome;
+      seletor.appendChild(opcao);
+    }
+  }
+}
+
+function mensagemMetas(texto, tipo = "") {
+  const mensagem = el("mensagem-metas");
+  mensagem.textContent = texto;
+  mensagem.className = "mensagem " + tipo;
+}
+
+async function carregarMetas() {
+  preencherSeletoresModelo();
+  el("form-meta").hidden = meuPapel !== "dono";
+  try {
+    const resposta = await chamarApi("/api/metas", {}, 15000);
+    if (!resposta.ok) return;
+    const metas = (await resposta.json()).metas;
+    const caixa = el("lista-metas");
+    caixa.innerHTML = "";
+    if (!metas.length) {
+      caixa.innerHTML = `<p class="historico-vazio">Nenhuma meta definida
+        ainda.</p>`;
+      return;
+    }
+    for (const meta of metas) {
+      const cartao = document.createElement("div");
+      cartao.className = "meta-cartao";
+      const percentual = meta.percentual === null ? 0 :
+        Math.min(meta.percentual, 100);
+      const realizado = meta.realizado === null
+        ? "sem relatório ainda"
+        : formatarValor(meta.realizado, meta.formato);
+      cartao.innerHTML =
+        `<div class="meta-cabecalho"><strong></strong>
+           <span class="meta-valores"></span></div>
+         <div class="meta-barra" role="progressbar" aria-valuemin="0"
+              aria-valuemax="100"><div class="meta-preenchimento"></div></div>
+         <div class="meta-percentual"></div>`;
+      cartao.querySelector("strong").textContent =
+        `${meta.indicador} · ${meta.modelo_nome}`;
+      cartao.querySelector(".meta-valores").textContent =
+        `${realizado} de ${formatarValor(meta.valor_meta, meta.formato)}`;
+      cartao.querySelector(".meta-preenchimento").style.width =
+        percentual + "%";
+      cartao.querySelector(".meta-barra").setAttribute(
+        "aria-valuenow", Math.round(percentual));
+      cartao.querySelector(".meta-percentual").textContent =
+        meta.percentual === null ? "Aguardando o primeiro relatório da área"
+        : meta.percentual >= 100 ? `Meta batida: ${meta.percentual}%`
+        : `${meta.percentual}% da meta`;
+      if (meuPapel === "dono") {
+        const btn = document.createElement("button");
+        btn.className = "btn btn-secundario";
+        btn.type = "button";
+        btn.textContent = "Excluir meta";
+        btn.addEventListener("click", () => excluirMeta(meta.id));
+        cartao.appendChild(btn);
+      }
+      caixa.appendChild(cartao);
+    }
+  } catch (erro) { /* metas recarregam na próxima ação */ }
+}
+
+async function salvarMeta(evento) {
+  evento.preventDefault();
+  try {
+    const resposta = await chamarApi("/api/metas", {
+      method: "PUT",
+      headers: cabecalhosCsrf({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        modelo: el("meta-modelo").value,
+        indicador: el("meta-indicador").value.trim(),
+        valor_meta: Number(el("meta-valor").value),
+      }),
+    }, 15000);
+    const dados = await resposta.json().catch(() => ({}));
+    mensagemMetas(resposta.ok ? "Meta salva." :
+                  dados.erro || "Não consegui salvar a meta.",
+                  resposta.ok ? "sucesso" : "erro");
+  } catch (erro) {
+    mensagemMetas(mensagemFalhaServidor(erro, "salvar a meta"), "erro");
+  }
+  carregarMetas();
+}
+
+async function excluirMeta(metaId) {
+  try {
+    await chamarApi(`/api/metas/${metaId}`, {
+      method: "DELETE", headers: cabecalhosCsrf(),
+    }, 15000);
+    mensagemMetas("Meta excluída.", "sucesso");
+  } catch (erro) {
+    mensagemMetas(mensagemFalhaServidor(erro, "excluir a meta"), "erro");
+  }
+  carregarMetas();
+}
+
+async function compararUnidades() {
+  preencherSeletoresModelo();
+  const modelo = el("unidades-modelo").value || modeloSelecionado;
+  const caixa = el("comparacao-unidades");
+  try {
+    const resposta = await chamarApi(
+      `/api/comparar-unidades?modelo=${encodeURIComponent(modelo)}`,
+      {}, 15000);
+    if (!resposta.ok) return;
+    const dados = await resposta.json();
+    if (!dados.unidades.length) {
+      caixa.innerHTML = `<p class="historico-vazio">Nenhum relatório com
+        unidade nesta área ainda. Informe a filial/unidade ao enviar a
+        planilha.</p>`;
+      return;
+    }
+    const tabela = document.createElement("table");
+    const cabecalho = document.createElement("thead");
+    const linhaCab = document.createElement("tr");
+    for (const titulo of ["Indicador",
+                          ...dados.unidades.map((u) => u.unidade)]) {
+      const th = document.createElement("th");
+      th.textContent = titulo;
+      linhaCab.appendChild(th);
+    }
+    cabecalho.appendChild(linhaCab);
+    tabela.appendChild(cabecalho);
+    const corpo = document.createElement("tbody");
+    for (const indicador of dados.indicadores) {
+      const linha = document.createElement("tr");
+      const celulaNome = document.createElement("td");
+      celulaNome.textContent = indicador;
+      linha.appendChild(celulaNome);
+      for (const unidade of dados.unidades) {
+        const celula = document.createElement("td");
+        const kpi = unidade.kpis[indicador];
+        celula.textContent = kpi
+          ? formatarValor(kpi.valor, kpi.formato) : "—";
+        linha.appendChild(celula);
+      }
+      corpo.appendChild(linha);
+    }
+    tabela.appendChild(corpo);
+    caixa.innerHTML = "";
+    caixa.appendChild(tabela);
+  } catch (erro) {
+    caixa.innerHTML = `<p class="historico-vazio">Não consegui comparar
+      agora. Tente de novo.</p>`;
+  }
+}
+
+async function importarGoogle() {
+  const link = el("google-link").value.trim();
+  if (!link) {
+    mostrarMensagem("Cole o link da planilha do Google Sheets.", "erro");
+    return;
+  }
+  const botao = el("btn-google");
+  botao.disabled = true;
+  mostrarMensagem("Baixando a planilha do Google...", "carregando");
+  try {
+    const resposta = await chamarApi("/api/importar-google-sheets", {
+      method: "POST",
+      headers: cabecalhosCsrf({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ link, modelo: modeloSelecionado,
+                             unidade: el("unidade").value.trim() }),
+    }, 120000);
+    const dados = await resposta.json().catch(() => ({}));
+    if (!resposta.ok) {
+      mostrarMensagem(dados.erro || "Não consegui importar.", "erro");
+      return;
+    }
+    mostrarMensagem("Planilha do Google importada e salva no histórico.",
+                    "sucesso");
+    desenharDashboard(dados);
+    carregarHistorico();
+    carregarAlertas();
+    carregarMetas();
+  } catch (erro) {
+    mostrarMensagem(mensagemFalhaServidor(erro, "importar do Google"),
+                    "erro");
+  } finally {
+    botao.disabled = false;
+  }
+}
+
+const NOMES_ACAO = {
+  relatorio_gerado: "Gerou relatório",
+  relatorio_excluido: "Excluiu relatório",
+  convite_criado: "Criou convite",
+  convite_cancelado: "Cancelou convite",
+  convite_aceito: "Aceitou convite",
+  papel_alterado: "Alterou papel",
+  membro_removido: "Removeu pessoa da equipe",
+  senha_redefinida: "Redefiniu a senha",
+  agendamento_alterado: "Alterou o agendamento",
+  meta_definida: "Definiu meta",
+  meta_excluida: "Excluiu meta",
+  importacao_google_sheets: "Importou do Google Sheets",
+};
+
+async function carregarAuditoria() {
+  el("painel-auditoria").hidden = meuPapel !== "dono";
+  if (meuPapel !== "dono") return;
+  try {
+    const resposta = await chamarApi("/api/auditoria", {}, 15000);
+    if (!resposta.ok) return;
+    const registros = (await resposta.json()).registros;
+    const caixa = el("lista-auditoria");
+    caixa.innerHTML = "";
+    if (!registros.length) {
+      caixa.innerHTML = `<p class="historico-vazio">Nenhuma ação
+        registrada ainda.</p>`;
+      return;
+    }
+    for (const registro of registros) {
+      const item = document.createElement("div");
+      item.className = "historico-item";
+      item.innerHTML =
+        `<div class="historico-info"><strong></strong><span></span></div>`;
+      item.querySelector("strong").textContent =
+        `${NOMES_ACAO[registro.acao] || registro.acao} — ` +
+        `${registro.usuario_nome || "sistema"}`;
+      item.querySelector("span").textContent =
+        `${formatarDataHora(registro.criado_em)}` +
+        (registro.detalhe ? ` · ${registro.detalhe}` : "");
+      caixa.appendChild(item);
+    }
+  } catch (erro) { /* auditoria recarrega na próxima ação */ }
+}
+
+// Painel para TV: tela cheia, números grandes, atualização automática.
+let relogioTv = null;
+
+async function atualizarPainelTv() {
+  el("tv-relogio").textContent = new Date().toLocaleString("pt-BR", {
+    dateStyle: "short", timeStyle: "short" });
+  try {
+    const resposta = await chamarApi("/api/historico", {}, 15000);
+    if (!resposta.ok) return;
+    const relatorios = (await resposta.json()).relatorios;
+    if (!relatorios.length) {
+      el("tv-titulo").textContent = "Nenhum relatório gerado ainda";
+      el("tv-kpis").innerHTML = "";
+      return;
+    }
+    const detalhe = await chamarApi(
+      `/api/historico/${relatorios[0].id}`, {}, 15000);
+    if (!detalhe.ok) return;
+    const dados = await detalhe.json();
+    el("tv-titulo").textContent = `Dashboard — ${dados.modelo_nome}` +
+      (relatorios[0].unidade ? ` · ${relatorios[0].unidade}` : "");
+    desenharAlertas(el("tv-alertas"), dados.alertas || []);
+    const caixa = el("tv-kpis");
+    caixa.innerHTML = "";
+    for (const kpi of dados.kpis) {
+      const cartao = document.createElement("div");
+      cartao.className = "kpi";
+      cartao.innerHTML = `<div class="kpi-rotulo"></div>
+                          <div class="kpi-valor"></div>`;
+      cartao.querySelector(".kpi-rotulo").textContent = kpi.rotulo;
+      cartao.querySelector(".kpi-valor").textContent =
+        formatarValor(kpi.valor, kpi.formato);
+      caixa.appendChild(cartao);
+    }
+    el("tv-info").textContent = "Atualizado em " +
+      new Date().toLocaleTimeString("pt-BR") +
+      " · relatório de " + formatarDataHora(relatorios[0].criado_em);
+  } catch (erro) { /* tenta de novo no próximo ciclo */ }
+}
+
+async function abrirPainelTv() {
+  el("tv-empresa").textContent = el("topo-empresa").textContent;
+  el("painel-tv").hidden = false;
+  try {
+    await document.documentElement.requestFullscreen();
+  } catch (erro) { /* sem tela cheia, o painel cobre a janela do mesmo jeito */ }
+  atualizarPainelTv();
+  relogioTv = setInterval(atualizarPainelTv, 60000);
+}
+
+function fecharPainelTv() {
+  el("painel-tv").hidden = true;
+  if (relogioTv) clearInterval(relogioTv);
+  relogioTv = null;
+  if (document.fullscreenElement) document.exitFullscreen();
+}
+
+function configurarMetasUnidadesTv() {
+  el("form-meta").addEventListener("submit", salvarMeta);
+  el("btn-unidades").addEventListener("click", compararUnidades);
+  el("btn-google").addEventListener("click", importarGoogle);
+  el("btn-tv").addEventListener("click", abrirPainelTv);
+  el("btn-tv-sair").addEventListener("click", fecharPainelTv);
+  document.addEventListener("keydown", (evento) => {
+    if (evento.key === "Escape" && !el("painel-tv").hidden) fecharPainelTv();
+  });
+}
+
+
+function desenharAnalises(analises) {
+  const caixa = el("analises");
+  caixa.innerHTML = "";
+  caixa.hidden = !analises.length;
+  for (const analise of analises) {
+    const cartao = document.createElement("div");
+    cartao.className = "analise-cartao";
+    cartao.innerHTML = "<h3></h3><p class='analise-descricao'></p>";
+    cartao.querySelector("h3").textContent = analise.titulo;
+    cartao.querySelector(".analise-descricao").textContent = analise.descricao;
+    for (const item of analise.itens || []) {
+      const linha = document.createElement("div");
+      linha.className = "analise-item";
+      linha.innerHTML = `<span class="analise-rotulo"></span>
+                         <strong class="analise-valor"></strong>
+                         <span class="analise-detalhe"></span>`;
+      linha.querySelector(".analise-rotulo").textContent = item.rotulo;
+      linha.querySelector(".analise-valor").textContent =
+        item.formato === "texto" ? item.valor
+        : formatarValor(item.valor, item.formato);
+      linha.querySelector(".analise-detalhe").textContent = item.detalhe || "";
+      cartao.appendChild(linha);
+    }
+    if (analise.aviso) {
+      const aviso = document.createElement("p");
+      aviso.className = "analise-aviso";
+      aviso.textContent = analise.aviso;
+      cartao.appendChild(aviso);
+    }
+    caixa.appendChild(cartao);
+  }
+}

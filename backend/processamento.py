@@ -7,6 +7,7 @@ subir o servidor.
 
 import io
 import unicodedata
+from datetime import timedelta
 
 import pandas as pd
 
@@ -252,7 +253,7 @@ def _dashboard_advocacia(df):
         df["prazo"] = _data(df["prazo"])
         hoje = pd.Timestamp.today().normalize()
         proximos = df[(df["prazo"] >= hoje) &
-                      (df["prazo"] <= hoje + pd.Timedelta(days=30)) & ativos]
+                      (df["prazo"] <= hoje + timedelta(days=30)) & ativos]
         prazos_proximos = int(len(proximos))
         tabela_df = proximos.sort_values("prazo")
 
@@ -543,6 +544,238 @@ _CALCULADORES = {
 }
 
 
+# ---------- Comparação de períodos ----------
+
+def _rotulo_mes(periodo):
+    return f"{MESES[periodo.month - 1]}/{str(periodo.year)[2:]}"
+
+
+def _comparar_meses(datas, valores, rotulo, formato="moeda"):
+    """Mês mais recente da planilha contra o mês anterior a ele.
+
+    Devolve None quando não há data válida ou só existe um mês, porque
+    comparar com um mês que não está na planilha inventaria número.
+    """
+    validos = datas.notna()
+    if not validos.any():
+        return None
+    periodos = datas[validos].dt.to_period("M")
+    valores = valores[validos]
+    meses = sorted(periodos.unique())
+    if len(meses) < 2:
+        return None
+    atual, anterior = meses[-1], meses[-2]
+    # Só compara meses vizinhos: jan contra dez do ano anterior, nunca
+    # um mês contra outro distante como se fossem seguidos.
+    if anterior != atual - 1:
+        return None
+    valor_atual = round(float(valores[periodos == atual].sum()), 2)
+    valor_anterior = round(float(valores[periodos == anterior].sum()), 2)
+    if valor_anterior == 0:
+        variacao = None
+    else:
+        variacao = round((valor_atual - valor_anterior) / abs(valor_anterior) * 100, 1)
+    return {
+        "rotulo": rotulo,
+        "formato": formato,
+        "periodo_atual": _rotulo_mes(atual),
+        "periodo_anterior": _rotulo_mes(anterior),
+        "valor_atual": valor_atual,
+        "valor_anterior": valor_anterior,
+        "variacao_percentual": variacao,
+        "direcao": ("subiu" if valor_atual > valor_anterior
+                    else "caiu" if valor_atual < valor_anterior else "igual"),
+    }
+
+
+def _comparacao_periodos(df, modelo_id):
+    """Comparação mês atual x anterior da métrica principal do modelo."""
+    try:
+        if modelo_id == "vendas":
+            return [_comparar_meses(df["data"], df["valor"], "Receita")]
+        if modelo_id == "contabilidade":
+            tipo = df["tipo"].map(_normalizar_texto)
+            sinal = tipo.map(
+                lambda t: 1 if t in ("receita", "entrada", "credito", "r") else -1)
+            return [_comparar_meses(df["data"], df["valor"] * sinal, "Saldo")]
+        if modelo_id == "financeiro":
+            tipo = df["tipo"].map(_normalizar_texto)
+            sinal = tipo.map(
+                lambda t: 1 if t in ("receber", "a receber", "receita",
+                                     "entrada", "credito") else -1)
+            return [_comparar_meses(df["data"], df["valor"] * sinal,
+                                    "Saldo de vencimentos")]
+        if modelo_id == "marketing":
+            comparacoes = [_comparar_meses(df["data"], df["investimento"],
+                                           "Investimento")]
+            if float(df["receita"].sum()):
+                comparacoes.append(
+                    _comparar_meses(df["data"], df["receita"], "Receita gerada"))
+            return comparacoes
+        if modelo_id == "atendimento":
+            contagem = pd.Series(1, index=df.index)
+            return [_comparar_meses(df["data"], contagem, "Atendimentos",
+                                    formato="numero")]
+        if modelo_id == "rh" and "data_admissao" in df.columns:
+            contagem = pd.Series(1, index=df.index)
+            return [_comparar_meses(df["data_admissao"], contagem, "Admissões",
+                                    formato="numero")]
+        if modelo_id == "advocacia" and "prazo" in df.columns:
+            contagem = pd.Series(1, index=df.index)
+            return [_comparar_meses(df["prazo"], contagem, "Prazos",
+                                    formato="numero")]
+    except (KeyError, TypeError, ValueError):
+        return []
+    return []
+
+
+# ---------- Alertas automáticos ----------
+
+def _alerta(nivel, titulo, descricao, itens=None):
+    return {"nivel": nivel, "titulo": titulo, "descricao": descricao,
+            "quantidade": len(itens) if itens is not None else 0,
+            "itens": (itens or [])[:20]}
+
+
+def _formatar_data(valor):
+    return valor.strftime("%d/%m/%Y")
+
+
+def _alertas_estoque(df):
+    alertas = []
+    zerados = df[df["quantidade"] <= 0]
+    if not zerados.empty:
+        alertas.append(_alerta(
+            "critico", "Produtos zerados no estoque",
+            "Estes itens estão sem nenhuma unidade. Reponha antes de vender.",
+            [str(p) for p in zerados["produto"]]))
+    abaixo = df[(df["quantidade"] > 0) &
+                (df["quantidade"] < df["estoque_minimo"])]
+    if not abaixo.empty:
+        alertas.append(_alerta(
+            "atencao", "Produtos abaixo do estoque mínimo",
+            "Estes itens estão perto de acabar e precisam de reposição.",
+            [f"{p} — {int(q)} un. (mínimo {int(m)})"
+             for p, q, m in zip(abaixo["produto"], abaixo["quantidade"],
+                                abaixo["estoque_minimo"])]))
+    return alertas
+
+
+def _alertas_financeiro(df, hoje):
+    if "status" in df.columns:
+        status = df["status"].map(_normalizar_texto)
+        quitado = status.isin(["pago", "recebido", "quitado", "baixado", "sim"])
+    else:
+        quitado = pd.Series(False, index=df.index)
+    abertos = df[~quitado]
+    alertas = []
+    vencidas = abertos[abertos["data"] < hoje].sort_values("data")
+    if not vencidas.empty:
+        total = float(vencidas["valor"].sum())
+        alertas.append(_alerta(
+            "critico", "Contas vencidas em aberto",
+            f"{len(vencidas)} conta(s) passaram do vencimento, "
+            f"somando R$ {total:,.2f}.".replace(",", "X").replace(".", ",")
+            .replace("X", "."),
+            [f"{d} — {_formatar_data(v)}"
+             for d, v in zip(vencidas["descricao"], vencidas["data"])]))
+    proximas = abertos[(abertos["data"] >= hoje) &
+                       (abertos["data"] <= hoje + timedelta(days=7))
+                       ].sort_values("data")
+    if not proximas.empty:
+        alertas.append(_alerta(
+            "atencao", "Contas vencendo nos próximos 7 dias",
+            "Prepare o caixa: estes vencimentos estão chegando.",
+            [f"{d} — {_formatar_data(v)}"
+             for d, v in zip(proximas["descricao"], proximas["data"])]))
+    return alertas
+
+
+def _alertas_advocacia(df, hoje):
+    if "prazo" not in df.columns:
+        return []
+    status = df["status"].map(_normalizar_texto)
+    ativos = ~status.isin(["encerrado", "concluido", "arquivado", "finalizado"])
+    com_prazo = df[ativos & df["prazo"].notna()]
+    alertas = []
+    vencidos = com_prazo[com_prazo["prazo"] < hoje].sort_values("prazo")
+    if not vencidos.empty:
+        alertas.append(_alerta(
+            "critico", "Prazos vencidos em processos ativos",
+            "Estes prazos já passaram e o processo continua ativo.",
+            [f"{p} ({c}) — {_formatar_data(v)}"
+             for p, c, v in zip(vencidos["processo"], vencidos["cliente"],
+                                vencidos["prazo"])]))
+    proximos = com_prazo[(com_prazo["prazo"] >= hoje) &
+                         (com_prazo["prazo"] <= hoje + timedelta(days=7))
+                         ].sort_values("prazo")
+    if not proximos.empty:
+        alertas.append(_alerta(
+            "atencao", "Prazos nos próximos 7 dias",
+            "Estes processos têm prazo chegando nesta semana.",
+            [f"{p} ({c}) — {_formatar_data(v)}"
+             for p, c, v in zip(proximos["processo"], proximos["cliente"],
+                                proximos["prazo"])]))
+    return alertas
+
+
+def _alertas_gerais(df, modelo_id, hoje):
+    """Alertas de saúde do negócio a partir dos próprios indicadores."""
+    alertas = []
+    if modelo_id == "contabilidade":
+        tipo = df["tipo"].map(_normalizar_texto)
+        receitas = float(df.loc[tipo.isin(
+            ["receita", "entrada", "credito", "r"]), "valor"].sum())
+        despesas = float(df.loc[tipo.isin(
+            ["despesa", "saida", "debito", "d"]), "valor"].sum())
+        if despesas > receitas:
+            alertas.append(_alerta(
+                "atencao", "Despesas maiores que as receitas",
+                "No período da planilha, saiu mais dinheiro do que entrou."))
+    if modelo_id == "atendimento":
+        status = df["status"].map(_normalizar_texto)
+        resolvidos = status.isin(
+            ["resolvido", "concluido", "fechado", "finalizado", "atendido"])
+        if len(df) and float(resolvidos.mean()) < 0.7:
+            alertas.append(_alerta(
+                "atencao", "Taxa de resolução abaixo de 70%",
+                "Muitos atendimentos continuam abertos no período."))
+        if "satisfacao" in df.columns:
+            notas = _numero(df["satisfacao"])
+            validas = notas[notas > 0]
+            if not validas.empty and float(validas.mean()) < 3.5:
+                alertas.append(_alerta(
+                    "atencao", "Satisfação média abaixo de 3,5",
+                    "Os clientes avaliaram o atendimento abaixo do esperado."))
+    if modelo_id == "marketing":
+        investimento = float(df["investimento"].sum())
+        conversoes = float(df["conversoes"].sum())
+        if investimento > 0 and conversoes == 0:
+            alertas.append(_alerta(
+                "critico", "Investimento sem nenhuma conversão",
+                "Houve gasto em campanhas e nenhum resultado registrado."))
+    return alertas
+
+
+def gerar_alertas(df, modelo_id, hoje=None):
+    """Alertas do dashboard, do mais grave para o menos grave."""
+    hoje = hoje if hoje is not None else pd.Timestamp.today().normalize()
+    try:
+        if modelo_id == "estoque":
+            alertas = _alertas_estoque(df)
+        elif modelo_id == "financeiro":
+            alertas = _alertas_financeiro(df, hoje)
+        elif modelo_id == "advocacia":
+            alertas = _alertas_advocacia(df, hoje)
+        else:
+            alertas = []
+        alertas += _alertas_gerais(df, modelo_id, hoje)
+    except (KeyError, TypeError, ValueError):
+        return []
+    ordem = {"critico": 0, "atencao": 1, "info": 2}
+    return sorted(alertas, key=lambda a: ordem.get(a["nivel"], 3))
+
+
 def processar(conteudo, nome_arquivo, modelo_id):
     """Ponto de entrada: bytes da planilha -> dashboard em dicionário."""
     if modelo_id not in MODELOS:
@@ -550,6 +783,8 @@ def processar(conteudo, nome_arquivo, modelo_id):
     df = ler_planilha(conteudo, nome_arquivo)
     df = mapear_colunas(df, modelo_id)
     kpis, graficos, tabela = _CALCULADORES[modelo_id](df)
+    comparacoes = [c for c in _comparacao_periodos(df, modelo_id) if c]
+    from analises import gerar_analises
     return {
         "modelo": modelo_id,
         "modelo_nome": MODELOS[modelo_id]["nome"],
@@ -557,4 +792,7 @@ def processar(conteudo, nome_arquivo, modelo_id):
         "kpis": kpis,
         "graficos": graficos,
         "tabela": tabela,
+        "comparacao": comparacoes,
+        "alertas": gerar_alertas(df, modelo_id),
+        "analises": gerar_analises(df, modelo_id),
     }

@@ -1,17 +1,29 @@
 """Servidor do Aurimetrics.
 
-Recebe a planilha, delega o cálculo para processamento.py e devolve o
-dashboard em JSON. Nenhum arquivo enviado fica gravado no servidor:
-o conteúdo é lido em memória e descartado ao fim da requisição.
+Rotas públicas: saúde e lista de modelos. Todo o resto exige login:
+cada usuário pertence a uma empresa e só enxerga os relatórios dela
+(multi-tenant). A planilha é processada em memória e descartada; o
+histórico guarda apenas o resultado calculado do dashboard.
+
+Sessão: token aleatório em cookie HttpOnly, guardado no banco só como
+resumo (hash). Pedidos que alteram dados exigem o cabeçalho
+X-CSRF-Token, entregue à tela no login e em /api/eu.
 """
 
 import logging
 import os
+import re
+import sqlite3
 
-from flask import Flask, Response, jsonify, request
+from flask import Flask, Response, g, jsonify, request
 from flask_cors import CORS
+from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
+import banco
+import email_envio
+import google_sheets
+from exportacao import gerar_apresentacao, gerar_excel
 from modelos import listar_modelos
 from processamento import ErroPlanilha, processar
 from relatorio import gerar_pdf
@@ -27,10 +39,188 @@ app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024  # 50 MB
 # Sem configuração, libera só o frontend local de desenvolvimento.
 origens = os.environ.get(
     "CORS_ORIGENS", "http://localhost:8080,http://127.0.0.1:8080")
-CORS(app, resources={r"/api/*": {"origins": [o.strip() for o in origens.split(",")]}})
+CORS(app, resources={r"/api/*": {
+    "origins": [o.strip() for o in origens.split(",")],
+    "supports_credentials": True,
+}})
 
 EXTENSOES_ACEITAS = {".xlsx", ".xls", ".csv"}
+COOKIE_SESSAO = "aurimetrics_sessao"
+EMAIL_VALIDO = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+SENHA_MINIMA = 10
 
+banco.inicializar()
+
+
+# ---------- Sessão e proteção das rotas ----------
+
+def _sessao_atual():
+    # Cache por requisição, sempre conferindo o token recebido: nunca
+    # reaproveitar a sessão de um pedido anterior.
+    token = request.cookies.get(COOKIE_SESSAO, "")
+    if getattr(g, "sessao_token", None) != token:
+        g.sessao_token = token
+        g.sessao = banco.buscar_sessao(token)
+    return g.sessao
+
+
+def exigir_login():
+    """Devolve (sessao, None) ou (None, resposta de erro)."""
+    sessao = _sessao_atual()
+    if sessao is None:
+        return None, (jsonify(
+            {"erro": "Entre na sua conta para continuar."}), 401)
+    return sessao, None
+
+
+def exigir_papel(sessao, *papeis):
+    """Papéis: dono gerencia tudo; membro gera dashboards; leitor consulta."""
+    if sessao["papel"] not in papeis:
+        return jsonify({"erro": "Seu acesso não permite fazer isso. "
+                                "Peça para o dono da empresa."}), 403
+    return None
+
+
+def _auditar(sessao, acao, detalhe=""):
+    """Auditoria nunca derruba a ação principal."""
+    try:
+        banco.registrar_auditoria(sessao["empresa_id"], sessao["usuario_id"],
+                                  sessao["usuario_nome"], acao, detalhe)
+    except Exception:
+        logger.exception("Falha ao registrar auditoria (%s)", acao)
+
+
+def exigir_csrf(sessao):
+    """Pedidos que alteram dados precisam do token da sessão."""
+    enviado = request.headers.get("X-CSRF-Token", "")
+    if not enviado or enviado != sessao["csrf"]:
+        return jsonify({"erro": "Sessão expirada. Recarregue a página "
+                                "e entre de novo."}), 403
+    return None
+
+
+def _resposta_com_sessao(dados, usuario_id, status=200):
+    token, csrf = banco.criar_sessao(usuario_id)
+    resposta = jsonify({**dados, "csrf": csrf})
+    resposta.status_code = status
+    resposta.set_cookie(
+        COOKIE_SESSAO, token,
+        max_age=banco.SESSAO_DIAS * 24 * 3600,
+        httponly=True,
+        samesite="Lax",
+        # Em produção com HTTPS, defina COOKIE_SEGURO=1 no ambiente.
+        secure=os.environ.get("COOKIE_SEGURO") == "1",
+        path="/",
+    )
+    return resposta
+
+
+def _dados_usuario(usuario):
+    return {
+        "usuario": {"nome": usuario["nome"], "email": usuario["email"],
+                    "papel": usuario.get("papel", "dono")},
+        "empresa": {"nome": usuario["empresa_nome"]},
+    }
+
+
+def _texto(dados, campo, minimo, maximo):
+    valor = dados.get(campo)
+    if not isinstance(valor, str):
+        return None
+    valor = valor.strip()
+    return valor if minimo <= len(valor) <= maximo else None
+
+
+# ---------- Cadastro, login e saída ----------
+
+@app.post("/api/cadastro")
+def cadastro():
+    dados = request.get_json(silent=True) or {}
+    nome_empresa = _texto(dados, "empresa", 2, 120)
+    nome_usuario = _texto(dados, "nome", 2, 120)
+    email = _texto(dados, "email", 5, 254)
+    senha = dados.get("senha")
+    if not nome_empresa:
+        return jsonify({"erro": "Informe o nome da empresa."}), 400
+    if not nome_usuario:
+        return jsonify({"erro": "Informe o seu nome."}), 400
+    if not email or not EMAIL_VALIDO.match(email):
+        return jsonify({"erro": "Informe um e-mail válido."}), 400
+    if not isinstance(senha, str) or len(senha) < SENHA_MINIMA:
+        return jsonify({"erro": f"A senha precisa ter pelo menos "
+                                f"{SENHA_MINIMA} caracteres."}), 400
+    email = email.lower()
+    if banco.buscar_usuario_por_email(email, somente_ativos=False):
+        return jsonify({"erro": "Já existe uma conta com esse e-mail. "
+                                "Entre com ele ou use outro e-mail."}), 409
+    try:
+        _empresa_id, usuario_id = banco.criar_empresa_e_usuario(
+            nome_empresa, nome_usuario, email,
+            generate_password_hash(senha, method="scrypt"))
+    except sqlite3.IntegrityError:
+        return jsonify({"erro": "Já existe uma conta com esse e-mail. "
+                                "Entre com ele ou use outro e-mail."}), 409
+    except Exception:
+        logger.exception("Falha inesperada no cadastro")
+        return jsonify({"erro": "Algo deu errado no cadastro. "
+                                "Tente novamente."}), 500
+    logger.info("Nova empresa cadastrada: %s", nome_empresa)
+    return _resposta_com_sessao(
+        _dados_usuario({"nome": nome_usuario, "email": email,
+                        "empresa_nome": nome_empresa}),
+        usuario_id, status=201)
+
+
+@app.post("/api/login")
+def login():
+    dados = request.get_json(silent=True) or {}
+    email = _texto(dados, "email", 5, 254)
+    senha = dados.get("senha")
+    if not email or not isinstance(senha, str) or not senha:
+        return jsonify({"erro": "Informe e-mail e senha."}), 400
+    email = email.lower()
+    if banco.login_bloqueado(email):
+        return jsonify({"erro": "Muitas tentativas seguidas. Aguarde "
+                                "alguns minutos e tente de novo."}), 429
+    usuario = banco.buscar_usuario_por_email(email)
+    # Mesma resposta para e-mail inexistente e senha errada: não
+    # entregamos quais e-mails têm conta no sistema.
+    if usuario is None or not check_password_hash(usuario["senha_hash"], senha):
+        banco.registrar_tentativa_login(email)
+        return jsonify({"erro": "E-mail ou senha incorretos."}), 401
+    banco.limpar_tentativas_login(email)
+    return _resposta_com_sessao(_dados_usuario(usuario), usuario["id"])
+
+
+@app.post("/api/sair")
+def sair():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    banco.encerrar_sessao(request.cookies.get(COOKIE_SESSAO, ""))
+    resposta = jsonify({"ok": True})
+    resposta.delete_cookie(COOKIE_SESSAO, path="/")
+    return resposta
+
+
+@app.get("/api/eu")
+def eu():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    return jsonify({
+        "usuario": {"id": sessao["usuario_id"],
+                    "nome": sessao["usuario_nome"],
+                    "email": sessao["email"], "papel": sessao["papel"]},
+        "empresa": {"nome": sessao["empresa_nome"]},
+        "csrf": sessao["csrf"],
+    })
+
+
+# ---------- Rotas públicas ----------
 
 @app.get("/api/saude")
 def saude():
@@ -42,10 +232,23 @@ def modelos():
     return jsonify({"modelos": listar_modelos()})
 
 
+# ---------- Dashboard, histórico e alertas ----------
+
 @app.post("/api/processar")
 def processar_planilha():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono", "membro")
+    if erro_papel:
+        return erro_papel
+
     arquivo = request.files.get("planilha")
     modelo = request.form.get("modelo", "vendas")
+    unidade = (request.form.get("unidade") or "").strip()[:80]
 
     if arquivo is None or not arquivo.filename:
         return jsonify({"erro": "Envie a planilha no campo 'planilha'."}), 400
@@ -57,18 +260,101 @@ def processar_planilha():
 
     try:
         resultado = processar(arquivo.read(), nome_seguro, modelo)
-    except ErroPlanilha as erro:
-        return jsonify({"erro": str(erro)}), 422
+    except ErroPlanilha as erro_planilha:
+        return jsonify({"erro": str(erro_planilha)}), 422
     except Exception:
         logger.exception("Falha inesperada ao processar planilha")
         return jsonify({"erro": "Algo deu errado ao processar a planilha. Tente novamente."}), 500
 
+    # Guarda no histórico da empresa só o resultado calculado.
+    try:
+        resultado["relatorio_id"] = banco.salvar_relatorio(
+            sessao["empresa_id"], sessao["usuario_id"], nome_seguro,
+            resultado, unidade=unidade)
+        resultado["unidade"] = unidade
+        _auditar(sessao, "relatorio_gerado",
+                 f"{resultado['modelo_nome']} · {nome_seguro}"
+                 + (f" · unidade {unidade}" if unidade else ""))
+    except Exception:
+        # O dashboard já foi calculado: entregar mesmo se o histórico
+        # falhar, avisando na tela que não ficou salvo.
+        logger.exception("Falha ao salvar relatório no histórico")
+        resultado["relatorio_id"] = None
+        resultado["aviso_historico"] = (
+            "O dashboard foi gerado, mas não consegui salvar no histórico.")
     return jsonify(resultado)
+
+
+@app.get("/api/historico")
+def historico():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    return jsonify({"relatorios": banco.listar_relatorios(sessao["empresa_id"])})
+
+
+@app.get("/api/historico/<int:relatorio_id>")
+def historico_detalhe(relatorio_id):
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    registro = banco.buscar_relatorio(sessao["empresa_id"], relatorio_id)
+    if registro is None:
+        # 404 também quando o relatório é de outra empresa: não
+        # confirmamos a existência de dado alheio.
+        return jsonify({"erro": "Relatório não encontrado."}), 404
+    resultado = registro["resultado"]
+    resultado["relatorio_id"] = registro["id"]
+    resultado["nome_arquivo"] = registro["nome_arquivo"]
+    resultado["criado_em"] = registro["criado_em"]
+    return jsonify(resultado)
+
+
+@app.delete("/api/historico/<int:relatorio_id>")
+def historico_excluir(relatorio_id):
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono")
+    if erro_papel:
+        return erro_papel
+    if not banco.excluir_relatorio(sessao["empresa_id"], relatorio_id):
+        return jsonify({"erro": "Relatório não encontrado."}), 404
+    _auditar(sessao, "relatorio_excluido", f"relatório {relatorio_id}")
+    return jsonify({"ok": True})
+
+
+@app.get("/api/alertas")
+def alertas():
+    """Alertas do relatório mais recente de cada modelo da empresa."""
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    painel = []
+    for registro in banco.ultimos_relatorios_por_modelo(sessao["empresa_id"]):
+        for alerta in registro["resultado"].get("alertas", []):
+            painel.append({**alerta,
+                           "modelo": registro["modelo"],
+                           "modelo_nome": registro["modelo_nome"],
+                           "relatorio_id": registro["id"],
+                           "gerado_em": registro["criado_em"]})
+    ordem = {"critico": 0, "atencao": 1, "info": 2}
+    painel.sort(key=lambda a: ordem.get(a["nivel"], 3))
+    return jsonify({"alertas": painel})
 
 
 @app.post("/api/relatorio-pdf")
 def relatorio_pdf():
     """Gera o PDF de reunião a partir do resultado já calculado na tela."""
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
     resultado = request.get_json(silent=True)
     if not isinstance(resultado, dict) or not resultado.get("kpis"):
         return jsonify({"erro": "Gere o dashboard antes de baixar o relatório."}), 400
@@ -82,6 +368,485 @@ def relatorio_pdf():
     })
 
 
+# ---------- Equipe: convites e papéis (só o dono gerencia) ----------
+
+@app.get("/api/equipe")
+def equipe():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    dados = {"membros": banco.listar_membros(sessao["empresa_id"]),
+             "meu_id": sessao["usuario_id"], "meu_papel": sessao["papel"]}
+    if sessao["papel"] == "dono":
+        dados["convites"] = banco.listar_convites_pendentes(
+            sessao["empresa_id"])
+    return jsonify(dados)
+
+
+@app.post("/api/equipe/convites")
+def convidar():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono")
+    if erro_papel:
+        return erro_papel
+    dados = request.get_json(silent=True) or {}
+    email = _texto(dados, "email", 5, 254)
+    papel = dados.get("papel", "membro")
+    if not email or not EMAIL_VALIDO.match(email):
+        return jsonify({"erro": "Informe um e-mail válido para o convite."}), 400
+    if papel not in banco.PAPEIS:
+        return jsonify({"erro": "Papel inválido. Use dono, membro ou leitor."}), 400
+    email = email.lower()
+    existente = banco.buscar_usuario_por_email(email)
+    if existente and existente["empresa_id"] == sessao["empresa_id"]:
+        return jsonify({"erro": "Essa pessoa já faz parte da empresa."}), 409
+    if existente:
+        return jsonify({"erro": "Esse e-mail já tem conta em outra empresa."}), 409
+    token = banco.criar_convite(sessao["empresa_id"], email, papel,
+                                sessao["usuario_id"])
+    enviado = email_envio.enviar_convite(email, sessao["empresa_nome"],
+                                         papel, token)
+    _auditar(sessao, "convite_criado", f"{email} · papel {papel}")
+    logger.info("Convite criado para a empresa %s (papel %s, e-mail %s).",
+                sessao["empresa_id"], papel,
+                "enviado" if enviado else "não enviado")
+    return jsonify({"ok": True, "email_enviado": enviado}), 201
+
+
+@app.delete("/api/equipe/convites/<int:convite_id>")
+def cancelar_convite(convite_id):
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono")
+    if erro_papel:
+        return erro_papel
+    if not banco.cancelar_convite(sessao["empresa_id"], convite_id):
+        return jsonify({"erro": "Convite não encontrado."}), 404
+    _auditar(sessao, "convite_cancelado", f"convite {convite_id}")
+    return jsonify({"ok": True})
+
+
+@app.post("/api/convites/aceitar")
+def aceitar_convite():
+    """Público: quem recebeu o link cria a senha e entra na empresa."""
+    dados = request.get_json(silent=True) or {}
+    token = dados.get("token")
+    nome = _texto(dados, "nome", 2, 120)
+    senha = dados.get("senha")
+    if not isinstance(token, str) or not token:
+        return jsonify({"erro": "Link de convite inválido."}), 400
+    if not nome:
+        return jsonify({"erro": "Informe o seu nome."}), 400
+    if not isinstance(senha, str) or len(senha) < SENHA_MINIMA:
+        return jsonify({"erro": f"A senha precisa ter pelo menos "
+                                f"{SENHA_MINIMA} caracteres."}), 400
+    try:
+        aceito = banco.aceitar_convite(
+            token, nome, generate_password_hash(senha, method="scrypt"))
+    except ValueError:
+        return jsonify({"erro": "Esse e-mail já tem uma conta ativa. "
+                                "Entre com ele."}), 409
+    except Exception:
+        logger.exception("Falha inesperada ao aceitar convite")
+        return jsonify({"erro": "Algo deu errado. Tente novamente."}), 500
+    if aceito is None:
+        return jsonify({"erro": "Convite inválido, expirado ou já usado. "
+                                "Peça um novo convite ao dono da empresa."}), 400
+    usuario_id, empresa_id, empresa_nome, email, papel = aceito
+    try:
+        banco.registrar_auditoria(empresa_id, usuario_id, nome,
+                                  "convite_aceito", f"{email} · papel {papel}")
+    except Exception:
+        logger.exception("Falha ao registrar auditoria (convite aceito)")
+    return _resposta_com_sessao(
+        _dados_usuario({"nome": nome, "email": email, "papel": papel,
+                        "empresa_nome": empresa_nome}),
+        usuario_id, status=201)
+
+
+@app.patch("/api/equipe/<int:usuario_id>")
+def alterar_papel_membro(usuario_id):
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono")
+    if erro_papel:
+        return erro_papel
+    papel = (request.get_json(silent=True) or {}).get("papel")
+    if papel not in banco.PAPEIS:
+        return jsonify({"erro": "Papel inválido. Use dono, membro ou leitor."}), 400
+    membro = banco.buscar_membro(sessao["empresa_id"], usuario_id)
+    if membro is None:
+        return jsonify({"erro": "Pessoa não encontrada na empresa."}), 404
+    # A empresa nunca fica sem dono.
+    if (membro["papel"] == "dono" and papel != "dono"
+            and banco.contar_donos(sessao["empresa_id"]) <= 1):
+        return jsonify({"erro": "A empresa precisa de pelo menos um dono. "
+                                "Promova outra pessoa antes."}), 409
+    banco.alterar_papel(sessao["empresa_id"], usuario_id, papel)
+    _auditar(sessao, "papel_alterado",
+             f"{membro['nome']} ({membro['email']}): "
+             f"{membro['papel']} → {papel}")
+    return jsonify({"ok": True})
+
+
+@app.delete("/api/equipe/<int:usuario_id>")
+def remover_membro(usuario_id):
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono")
+    if erro_papel:
+        return erro_papel
+    if usuario_id == sessao["usuario_id"]:
+        return jsonify({"erro": "Você não pode remover a si mesmo."}), 409
+    membro = banco.buscar_membro(sessao["empresa_id"], usuario_id)
+    if membro is None:
+        return jsonify({"erro": "Pessoa não encontrada na empresa."}), 404
+    if (membro["papel"] == "dono"
+            and banco.contar_donos(sessao["empresa_id"]) <= 1):
+        return jsonify({"erro": "A empresa precisa de pelo menos um dono."}), 409
+    banco.remover_membro(sessao["empresa_id"], usuario_id)
+    _auditar(sessao, "membro_removido",
+             f"{membro['nome']} ({membro['email']})")
+    return jsonify({"ok": True})
+
+
+# ---------- Recuperação de senha ----------
+
+@app.post("/api/recuperar-senha")
+def recuperar_senha():
+    """Resposta sempre igual, exista o e-mail ou não."""
+    dados = request.get_json(silent=True) or {}
+    email = _texto(dados, "email", 5, 254)
+    if email and EMAIL_VALIDO.match(email):
+        usuario = banco.buscar_usuario_por_email(email.lower())
+        if usuario and banco.contar_recuperacoes_recentes(
+                usuario["id"]) < banco.MAX_RECUPERACOES_POR_HORA:
+            token = banco.criar_recuperacao(usuario["id"])
+            email_envio.enviar_recuperacao_senha(usuario["email"], token)
+    return jsonify({"ok": True, "mensagem":
+                    "Se esse e-mail tiver conta, enviamos um link para "
+                    "redefinir a senha. Confira a caixa de entrada e o spam."})
+
+
+@app.post("/api/redefinir-senha")
+def redefinir_senha():
+    dados = request.get_json(silent=True) or {}
+    token = dados.get("token")
+    senha = dados.get("senha")
+    if not isinstance(token, str) or not token:
+        return jsonify({"erro": "Link inválido. Peça um novo link de "
+                                "recuperação."}), 400
+    if not isinstance(senha, str) or len(senha) < SENHA_MINIMA:
+        return jsonify({"erro": f"A senha precisa ter pelo menos "
+                                f"{SENHA_MINIMA} caracteres."}), 400
+    concluida = banco.concluir_recuperacao(
+        token, generate_password_hash(senha, method="scrypt"))
+    if not concluida:
+        return jsonify({"erro": "Link inválido, expirado ou já usado. "
+                                "Peça um novo link de recuperação."}), 400
+    try:
+        banco.registrar_auditoria(concluida["empresa_id"],
+                                  concluida["usuario_id"],
+                                  concluida["nome"], "senha_redefinida")
+    except Exception:
+        logger.exception("Falha ao registrar auditoria (senha)")
+    return jsonify({"ok": True, "mensagem":
+                    "Senha redefinida. Entre com a senha nova."})
+
+
+# ---------- Exportações: Excel e apresentação ----------
+
+def _exportar(gerador, tipo, nome_arquivo, rotulo):
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    resultado = request.get_json(silent=True)
+    if not isinstance(resultado, dict) or not resultado.get("kpis"):
+        return jsonify({"erro": "Gere o dashboard antes de baixar o relatório."}), 400
+    try:
+        conteudo = gerador(resultado)
+    except Exception:
+        logger.exception("Falha inesperada ao gerar %s", rotulo)
+        return jsonify({"erro": f"Algo deu errado ao gerar {rotulo}. "
+                                "Tente novamente."}), 500
+    return Response(conteudo, mimetype=tipo, headers={
+        "Content-Disposition": f"attachment; filename={nome_arquivo}",
+    })
+
+
+@app.post("/api/relatorio-excel")
+def relatorio_excel():
+    return _exportar(
+        gerar_excel,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "relatorio-aurimetrics.xlsx", "a planilha")
+
+
+@app.post("/api/relatorio-apresentacao")
+def relatorio_apresentacao():
+    return _exportar(
+        gerar_apresentacao,
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "relatorio-aurimetrics.pptx", "a apresentação")
+
+
+# ---------- Agendamento de relatório por e-mail ----------
+
+HORA_VALIDA = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+@app.get("/api/agendamento")
+def agendamento():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    dados = banco.obter_agendamento(sessao["empresa_id"])
+    dados["ativo"] = bool(dados["ativo"])
+    dados.pop("empresa_id", None)
+    return jsonify({"agendamento": dados})
+
+
+@app.put("/api/agendamento")
+def salvar_agendamento():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono")
+    if erro_papel:
+        return erro_papel
+    dados = request.get_json(silent=True) or {}
+    ativo = dados.get("ativo")
+    dia_semana = dados.get("dia_semana")
+    hora = dados.get("hora")
+    email_destino = _texto(dados, "email_destino", 0, 254) or ""
+    if not isinstance(ativo, bool):
+        return jsonify({"erro": "Informe se o agendamento está ativo."}), 400
+    if (not isinstance(dia_semana, int) or isinstance(dia_semana, bool)
+            or not 0 <= dia_semana <= 6):
+        return jsonify({"erro": "Dia da semana inválido."}), 400
+    if not isinstance(hora, str) or not HORA_VALIDA.match(hora):
+        return jsonify({"erro": "Horário inválido. Use o formato HH:MM."}), 400
+    if ativo and not EMAIL_VALIDO.match(email_destino):
+        return jsonify({"erro": "Informe um e-mail válido para receber "
+                                "o relatório."}), 400
+    salvo = banco.salvar_agendamento(
+        sessao["empresa_id"], ativo, dia_semana, hora,
+        email_destino.lower())
+    salvo["ativo"] = bool(salvo["ativo"])
+    salvo.pop("empresa_id", None)
+    _auditar(sessao, "agendamento_alterado",
+             f"{'ativo' if ativo else 'inativo'} · dia {dia_semana} "
+             f"às {hora} · {email_destino}")
+    return jsonify({"agendamento": salvo})
+
+
+# ---------- Meta x realizado ----------
+
+def _metas_com_realizado(empresa_id):
+    """Metas da empresa com o realizado do relatório mais recente."""
+    ultimos = {r["modelo"]: r
+               for r in banco.ultimos_relatorios_por_modelo(empresa_id)}
+    metas = []
+    for meta in banco.listar_metas(empresa_id):
+        registro = ultimos.get(meta["modelo"])
+        realizado = None
+        formato = "numero"
+        if registro:
+            for kpi in registro["resultado"].get("kpis", []):
+                if isinstance(kpi, dict) and kpi.get("rotulo") == meta["indicador"]:
+                    realizado = kpi.get("valor")
+                    formato = kpi.get("formato", "numero")
+                    break
+        percentual = None
+        if isinstance(realizado, (int, float)) and meta["valor_meta"]:
+            percentual = round(realizado / meta["valor_meta"] * 100, 1)
+        metas.append({**meta, "realizado": realizado, "formato": formato,
+                      "percentual": percentual,
+                      "modelo_nome": (registro or {}).get("modelo_nome",
+                                                          meta["modelo"])})
+    return metas
+
+
+@app.get("/api/metas")
+def metas():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    return jsonify({"metas": _metas_com_realizado(sessao["empresa_id"])})
+
+
+@app.put("/api/metas")
+def definir_meta():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono")
+    if erro_papel:
+        return erro_papel
+    dados = request.get_json(silent=True) or {}
+    modelo = _texto(dados, "modelo", 2, 40)
+    indicador = _texto(dados, "indicador", 2, 120)
+    valor_meta = dados.get("valor_meta")
+    modelos_validos = {m["id"] for m in listar_modelos()}
+    if modelo not in modelos_validos:
+        return jsonify({"erro": "Modelo inválido."}), 400
+    if not indicador:
+        return jsonify({"erro": "Informe o indicador da meta "
+                                "(ex.: Receita total)."}), 400
+    if (not isinstance(valor_meta, (int, float))
+            or isinstance(valor_meta, bool) or valor_meta <= 0):
+        return jsonify({"erro": "A meta precisa ser um valor maior "
+                                "que zero."}), 400
+    banco.definir_meta(sessao["empresa_id"], modelo, indicador,
+                       float(valor_meta))
+    _auditar(sessao, "meta_definida",
+             f"{modelo} · {indicador}: {valor_meta}")
+    return jsonify({"metas": _metas_com_realizado(sessao["empresa_id"])})
+
+
+@app.delete("/api/metas/<int:meta_id>")
+def excluir_meta(meta_id):
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono")
+    if erro_papel:
+        return erro_papel
+    if not banco.excluir_meta(sessao["empresa_id"], meta_id):
+        return jsonify({"erro": "Meta não encontrada."}), 404
+    _auditar(sessao, "meta_excluida", f"meta {meta_id}")
+    return jsonify({"ok": True})
+
+
+# ---------- Importar do Google Sheets ----------
+
+@app.get("/api/google/status")
+def google_status():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    return jsonify(google_sheets.status_conexao_privada())
+
+
+@app.post("/api/importar-google-sheets")
+def importar_google_sheets():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono", "membro")
+    if erro_papel:
+        return erro_papel
+    dados = request.get_json(silent=True) or {}
+    planilha_id = google_sheets.extrair_id_planilha(dados.get("link"))
+    modelo = dados.get("modelo", "vendas")
+    unidade = _texto(dados, "unidade", 0, 80) or ""
+    if not planilha_id:
+        return jsonify({"erro": "Cole o link da planilha do Google Sheets "
+                                "(docs.google.com/spreadsheets/...), com o "
+                                "compartilhamento como \"qualquer pessoa com "
+                                "o link pode ver\"."}), 400
+    try:
+        conteudo = google_sheets.baixar_csv_publico(planilha_id)
+    except google_sheets.ErroGoogleSheets as erro_google:
+        return jsonify({"erro": str(erro_google)}), 422
+    try:
+        resultado = processar(conteudo, "google-sheets.csv", modelo)
+    except ErroPlanilha as erro_planilha:
+        return jsonify({"erro": str(erro_planilha)}), 422
+    except Exception:
+        logger.exception("Falha inesperada ao importar do Google Sheets")
+        return jsonify({"erro": "Algo deu errado ao importar a planilha. "
+                                "Tente novamente."}), 500
+    try:
+        resultado["relatorio_id"] = banco.salvar_relatorio(
+            sessao["empresa_id"], sessao["usuario_id"], "google-sheets.csv",
+            resultado, unidade=unidade)
+        resultado["unidade"] = unidade
+    except Exception:
+        logger.exception("Falha ao salvar relatório importado")
+        resultado["relatorio_id"] = None
+        resultado["aviso_historico"] = (
+            "O dashboard foi gerado, mas não consegui salvar no histórico.")
+    _auditar(sessao, "importacao_google_sheets",
+             f"{resultado['modelo_nome']}"
+             + (f" · unidade {unidade}" if unidade else ""))
+    return jsonify(resultado)
+
+
+# ---------- Comparar filiais/unidades ----------
+
+@app.get("/api/comparar-unidades")
+def comparar_unidades():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    modelo = request.args.get("modelo", "vendas")
+    registros = banco.ultimos_relatorios_por_unidade(
+        sessao["empresa_id"], modelo)
+    indicadores = []
+    unidades = []
+    for registro in registros:
+        kpis = {}
+        for kpi in registro["resultado"].get("kpis", []):
+            if isinstance(kpi, dict) and kpi.get("rotulo"):
+                kpis[kpi["rotulo"]] = {"valor": kpi.get("valor"),
+                                       "formato": kpi.get("formato",
+                                                          "numero")}
+                if kpi["rotulo"] not in indicadores:
+                    indicadores.append(kpi["rotulo"])
+        unidades.append({"unidade": registro["unidade"],
+                         "criado_em": registro["criado_em"], "kpis": kpis})
+    return jsonify({"modelo": modelo, "indicadores": indicadores,
+                    "unidades": unidades,
+                    "todas_unidades": banco.unidades_da_empresa(
+                        sessao["empresa_id"])})
+
+
+# ---------- Auditoria (só o dono consulta) ----------
+
+@app.get("/api/auditoria")
+def auditoria():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_papel = exigir_papel(sessao, "dono")
+    if erro_papel:
+        return erro_papel
+    return jsonify({"registros": banco.listar_auditoria(
+        sessao["empresa_id"])})
+
 @app.errorhandler(413)
 def arquivo_grande(_erro):
     return jsonify({"erro": "Arquivo maior que 50 MB. Reduza a planilha e tente de novo."}), 413
@@ -90,6 +855,14 @@ def arquivo_grande(_erro):
 @app.errorhandler(404)
 def nao_encontrado(_erro):
     return jsonify({"erro": "Endereço não encontrado."}), 404
+
+
+@app.errorhandler(500)
+def erro_interno(_erro):
+    # Nunca devolver a página de erro padrão com detalhe interno.
+    logger.exception("Erro interno não tratado")
+    return jsonify({"erro": "Algo deu errado no servidor. "
+                            "Tente novamente."}), 500
 
 
 if __name__ == "__main__":
