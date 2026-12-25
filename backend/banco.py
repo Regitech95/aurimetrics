@@ -73,6 +73,7 @@ def inicializar():
             CREATE TABLE IF NOT EXISTS empresas (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 nome TEXT NOT NULL,
+                plano TEXT NOT NULL DEFAULT 'completo',
                 criada_em TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS usuarios (
@@ -281,17 +282,26 @@ def inicializar():
             conexao.execute(
                 "ALTER TABLE usuarios ADD COLUMN ativo INTEGER NOT NULL"
                 " DEFAULT 1")
+        # Bancos criados antes dos planos: empresa existente entra no
+        # Completo, que é o que ela já usava (tudo liberado).
+        colunas_empresas = {linha[1] for linha in
+                            conexao.execute("PRAGMA table_info(empresas)")}
+        if "plano" not in colunas_empresas:
+            conexao.execute(
+                "ALTER TABLE empresas ADD COLUMN plano TEXT NOT NULL"
+                " DEFAULT 'completo'")
 
 
 # ---------- Empresas e usuários ----------
 
-def criar_empresa_e_usuario(nome_empresa, nome_usuario, email, senha_hash):
+def criar_empresa_e_usuario(nome_empresa, nome_usuario, email, senha_hash,
+                            plano="completo"):
     """Cria a empresa e o primeiro usuário dela, numa transação só."""
     agora = _iso(_agora())
     with conectar() as conexao:
         cursor = conexao.execute(
-            "INSERT INTO empresas (nome, criada_em) VALUES (?, ?)",
-            (nome_empresa, agora),
+            "INSERT INTO empresas (nome, plano, criada_em) VALUES (?, ?, ?)",
+            (nome_empresa, plano, agora),
         )
         empresa_id = cursor.lastrowid
         cursor = conexao.execute(
@@ -303,12 +313,31 @@ def criar_empresa_e_usuario(nome_empresa, nome_usuario, email, senha_hash):
     return empresa_id, usuario_id
 
 
+def obter_plano_empresa(empresa_id):
+    with conectar() as conexao:
+        linha = conexao.execute(
+            "SELECT plano FROM empresas WHERE id = ?",
+            (empresa_id,)).fetchone()
+    return linha["plano"] if linha else None
+
+
+def definir_plano_empresa(empresa_id, plano):
+    """Troca o plano da empresa. Não apaga dado nenhum: módulos fora
+    do novo plano só ficam escondidos até um plano que os inclua."""
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "UPDATE empresas SET plano = ? WHERE id = ?",
+            (plano, empresa_id))
+        return cursor.rowcount > 0
+
+
 def buscar_usuario_por_email(email, somente_ativos=True):
     filtro_ativo = " AND u.ativo = 1" if somente_ativos else ""
     with conectar() as conexao:
         linha = conexao.execute(
             "SELECT u.id, u.empresa_id, u.nome, u.email, u.senha_hash,"
-            "       u.papel, u.ativo, e.nome AS empresa_nome"
+            "       u.papel, u.ativo, e.nome AS empresa_nome,"
+            "       e.plano AS empresa_plano"
             " FROM usuarios u JOIN empresas e ON e.id = u.empresa_id"
             f" WHERE u.email = ?{filtro_ativo}",
             (email,),
@@ -346,7 +375,8 @@ def buscar_sessao(token):
     with conectar() as conexao:
         linha = conexao.execute(
             "SELECT s.csrf, s.expira_em, u.id AS usuario_id, u.nome AS usuario_nome,"
-            "       u.email, u.papel, u.empresa_id, e.nome AS empresa_nome"
+            "       u.email, u.papel, u.empresa_id, e.nome AS empresa_nome,"
+            "       e.plano AS empresa_plano"
             " FROM sessoes s"
             " JOIN usuarios u ON u.id = s.usuario_id"
             " JOIN empresas e ON e.id = u.empresa_id"
@@ -581,7 +611,8 @@ def cancelar_convite(empresa_id, convite_id):
 def aceitar_convite(token, nome, senha_hash):
     """Aceita o convite criando (ou reativando) o usuário na empresa.
 
-    Devolve (usuario_id, empresa_id, empresa_nome, email, papel) ou
+    Devolve (usuario_id, empresa_id, empresa_nome, email, papel,
+    empresa_plano) ou
     None se o convite não existe, expirou ou já foi usado. Levanta
     ValueError se o e-mail já pertence a uma conta ativa.
     """
@@ -589,7 +620,7 @@ def aceitar_convite(token, nome, senha_hash):
     with conectar() as conexao:
         convite = conexao.execute(
             "SELECT c.id, c.empresa_id, c.email, c.papel, c.expira_em,"
-            "       e.nome AS empresa_nome"
+            "       e.nome AS empresa_nome, e.plano AS empresa_plano"
             " FROM convites c JOIN empresas e ON e.id = c.empresa_id"
             " WHERE c.token_hash = ? AND c.usado_em IS NULL",
             (_hash_token(token),),
@@ -626,7 +657,7 @@ def aceitar_convite(token, nome, senha_hash):
         conexao.execute("UPDATE convites SET usado_em = ? WHERE id = ?",
                         (_iso(agora), convite["id"]))
     return (usuario_id, convite["empresa_id"], convite["empresa_nome"],
-            convite["email"], convite["papel"])
+            convite["email"], convite["papel"], convite["empresa_plano"])
 
 
 # ---------- Recuperação de senha ----------
@@ -726,7 +757,8 @@ def listar_agendamentos_ativos():
     with conectar() as conexao:
         linhas = conexao.execute(
             "SELECT a.empresa_id, a.dia_semana, a.hora, a.email_destino,"
-            " a.ultimo_envio_em, e.nome AS empresa_nome"
+            " a.ultimo_envio_em, e.nome AS empresa_nome,"
+            " e.plano AS empresa_plano"
             " FROM agendamentos a JOIN empresas e ON e.id = a.empresa_id"
             " WHERE a.ativo = 1 AND a.email_destino <> ''",
         ).fetchall()

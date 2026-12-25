@@ -339,3 +339,8 @@ tbody tr:hover { background: rgba(77, 178, 255, 0.06); }
 .painel h3 { margin: 22px 0 10px; font-size: 1rem; }
 .conta-pendencia { color: var(--erro); }
 .conta-ok { color: var(--sucesso); }
+
+/* Cartões de plano */
+#lista-planos .modelo { cursor: default; }
+#lista-planos .modelo:hover { transform: none; }
+#lista-planos .modelo .btn { margin-top: 12px; }

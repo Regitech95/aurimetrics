@@ -33,6 +33,7 @@ from zoneinfo import ZoneInfo
 
 import banco
 import email_envio
+import planos
 from relatorio import _formatar, gerar_pdf
 
 logger = logging.getLogger("aurimetrics.agendador")
@@ -115,8 +116,11 @@ def processar_agendamentos(agora=None, enviar=None):
     for agendamento in banco.listar_agendamentos_ativos():
         if not _vencido(agendamento, agora_local):
             continue
-        registros = banco.ultimos_relatorios_por_modelo(
-            agendamento["empresa_id"])
+        # Só modelos do plano atual da empresa entram no resumo.
+        liberados = planos.modelos_do_plano(
+            agendamento.get("empresa_plano"))
+        registros = [r for r in banco.ultimos_relatorios_por_modelo(
+            agendamento["empresa_id"]) if r["modelo"] in liberados]
         # PDF do relatório mais recente entre as áreas, se houver.
         anexo = None
         if registros:

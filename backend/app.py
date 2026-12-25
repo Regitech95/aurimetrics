@@ -8,6 +8,12 @@ histórico guarda apenas o resultado calculado do dashboard.
 Sessão: token aleatório em cookie HttpOnly, guardado no banco só como
 resumo (hash). Pedidos que alteram dados exigem o cabeçalho
 X-CSRF-Token, entregue à tela no login e em /api/eu.
+
+Planos: cada empresa tem um plano (Contabilidade, Lojas, Serviços ou
+Completo) e só alcança os módulos e modelos dele — ver planos.py.
+Rota de módulo/modelo fora do plano responde 403 claro, sem entregar
+dado nenhum; o que já foi gerado fica guardado para quando a empresa
+voltar a um plano que inclua o recurso.
 """
 
 import logging
@@ -15,17 +21,18 @@ import os
 import re
 import sqlite3
 
-from flask import Flask, Response, g, jsonify, request
+from flask import Flask, Response, jsonify, request
 from flask_cors import CORS
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
 import banco
 import contabilidade
+import planos
 import email_envio
 import google_sheets
 from exportacao import gerar_apresentacao, gerar_excel
-from modelos import listar_modelos
+from modelos import MODELOS, listar_modelos
 from processamento import ErroPlanilha, processar
 from modelos_prontos import gerar_planilha_modelo, nome_arquivo_modelo
 from relatorio import gerar_pdf, gerar_pdf_cliente
@@ -57,13 +64,9 @@ banco.inicializar()
 # ---------- Sessão e proteção das rotas ----------
 
 def _sessao_atual():
-    # Cache por requisição, sempre conferindo o token recebido: nunca
-    # reaproveitar a sessão de um pedido anterior.
-    token = request.cookies.get(COOKIE_SESSAO, "")
-    if getattr(g, "sessao_token", None) != token:
-        g.sessao_token = token
-        g.sessao = banco.buscar_sessao(token)
-    return g.sessao
+    # Sem cache: papel e plano podem mudar entre um pedido e outro
+    # (troca de plano, alteração de papel) e precisam valer na hora.
+    return banco.buscar_sessao(request.cookies.get(COOKIE_SESSAO, ""))
 
 
 def exigir_login():
@@ -80,6 +83,61 @@ def exigir_papel(sessao, *papeis):
     if sessao["papel"] not in papeis:
         return jsonify({"erro": "Seu acesso não permite fazer isso. "
                                 "Peça para o dono da empresa."}), 403
+    return None
+
+
+def _resposta_fora_do_plano(sessao, recurso_nome, planos_que_incluem):
+    """403 claro para módulo/modelo fora do plano, sem vazar dado."""
+    atual = planos.resumo_plano(sessao.get("empresa_plano"))
+    nomes = ", ".join(planos.PLANOS[p]["nome"]
+                      for p in planos_que_incluem)
+    return jsonify({
+        "erro": f"{recurso_nome} não faz parte do plano atual da "
+                f"empresa ({atual['nome']}). Está incluído em: {nomes}. "
+                "O dono pode trocar de plano na tela de planos; "
+                "nada do que já foi gerado é apagado.",
+        "codigo": "fora_do_plano",
+        "plano_atual": atual["id"],
+        "planos_que_incluem": planos_que_incluem,
+    }), 403
+
+
+def exigir_modulo(sessao, modulo):
+    if planos.plano_tem_modulo(sessao.get("empresa_plano"), modulo):
+        return None
+    return _resposta_fora_do_plano(
+        sessao, planos.MODULOS[modulo]["nome"],
+        planos.planos_com_modulo(modulo))
+
+
+def exigir_modelo(sessao, modelo):
+    """Modelo desconhecido não é caso de plano: quem chamou valida."""
+    if modelo not in MODELOS:
+        return None
+    if planos.plano_tem_modelo(sessao.get("empresa_plano"), modelo):
+        return None
+    return _resposta_fora_do_plano(
+        sessao, f"O modelo {MODELOS[modelo]['nome']}",
+        planos.planos_com_modelo(modelo))
+
+
+# Módulos especializados com prefixo de rota próprio: o bloqueio de
+# plano vale para todas as rotas do módulo de uma vez.
+_MODULO_POR_PREFIXO = (
+    ("/api/contabilidade/", "contabilidade_terceirizada"),
+    ("/api/comparar-unidades", "comparar_unidades"),
+)
+
+
+@app.before_request
+def _bloquear_modulo_fora_do_plano():
+    for prefixo, modulo in _MODULO_POR_PREFIXO:
+        if request.path.startswith(prefixo):
+            sessao = _sessao_atual()
+            # Sem sessão, a própria rota responde 401 como sempre.
+            if sessao is not None:
+                return exigir_modulo(sessao, modulo)
+            return None
     return None
 
 
@@ -121,7 +179,9 @@ def _dados_usuario(usuario):
     return {
         "usuario": {"nome": usuario["nome"], "email": usuario["email"],
                     "papel": usuario.get("papel", "dono")},
-        "empresa": {"nome": usuario["empresa_nome"]},
+        "empresa": {"nome": usuario["empresa_nome"],
+                    "plano": planos.resumo_plano(
+                        usuario.get("empresa_plano"))},
     }
 
 
@@ -142,6 +202,10 @@ def cadastro():
     nome_usuario = _texto(dados, "nome", 2, 120)
     email = _texto(dados, "email", 5, 254)
     senha = dados.get("senha")
+    plano = dados.get("plano", planos.PLANO_PADRAO)
+    if not planos.plano_valido(plano):
+        return jsonify({"erro": "Plano inválido. Escolha Contabilidade, "
+                                "Lojas, Serviços ou Completo."}), 400
     if not nome_empresa:
         return jsonify({"erro": "Informe o nome da empresa."}), 400
     if not nome_usuario:
@@ -158,7 +222,7 @@ def cadastro():
     try:
         _empresa_id, usuario_id = banco.criar_empresa_e_usuario(
             nome_empresa, nome_usuario, email,
-            generate_password_hash(senha, method="scrypt"))
+            generate_password_hash(senha, method="scrypt"), plano=plano)
     except sqlite3.IntegrityError:
         return jsonify({"erro": "Já existe uma conta com esse e-mail. "
                                 "Entre com ele ou use outro e-mail."}), 409
@@ -169,7 +233,8 @@ def cadastro():
     logger.info("Nova empresa cadastrada: %s", nome_empresa)
     return _resposta_com_sessao(
         _dados_usuario({"nome": nome_usuario, "email": email,
-                        "empresa_nome": nome_empresa}),
+                        "empresa_nome": nome_empresa,
+                        "empresa_plano": plano}),
         usuario_id, status=201)
 
 
@@ -217,7 +282,9 @@ def eu():
         "usuario": {"id": sessao["usuario_id"],
                     "nome": sessao["usuario_nome"],
                     "email": sessao["email"], "papel": sessao["papel"]},
-        "empresa": {"nome": sessao["empresa_nome"]},
+        "empresa": {"nome": sessao["empresa_nome"],
+                    "plano": planos.resumo_plano(
+                        sessao.get("empresa_plano"))},
         "csrf": sessao["csrf"],
     })
 
@@ -231,7 +298,59 @@ def saude():
 
 @app.get("/api/modelos")
 def modelos():
-    return jsonify({"modelos": listar_modelos()})
+    """Sem login, vitrine com todos os modelos. Com login, só os
+    modelos do plano da empresa."""
+    todos = listar_modelos()
+    sessao = _sessao_atual()
+    if sessao is None:
+        return jsonify({"modelos": todos})
+    liberados = planos.modelos_do_plano(sessao.get("empresa_plano"))
+    return jsonify({
+        "modelos": [m for m in todos if m["id"] in liberados],
+        "plano": planos.resumo_plano(sessao.get("empresa_plano")),
+    })
+
+
+# ---------- Planos e módulos ----------
+
+@app.get("/api/planos")
+def catalogo_planos():
+    """Catálogo de planos (público, para a tela de cadastro) e, com
+    login, o plano atual da empresa."""
+    sessao = _sessao_atual()
+    return jsonify({
+        "planos": planos.listar_planos(
+            {modelo_id: modelo["nome"]
+             for modelo_id, modelo in MODELOS.items()}),
+        "atual": (planos.resumo_plano(sessao.get("empresa_plano"))
+                  if sessao else None),
+    })
+
+
+@app.put("/api/plano")
+def trocar_plano():
+    """Dono troca o plano da empresa. Sem cobrança por enquanto —
+    assinatura é etapa de lançamento. Nada é apagado na troca."""
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono")
+    if erro_papel:
+        return erro_papel
+    novo_plano = (request.get_json(silent=True) or {}).get("plano")
+    if not planos.plano_valido(novo_plano):
+        return jsonify({"erro": "Plano inválido. Escolha Contabilidade, "
+                                "Lojas, Serviços ou Completo."}), 400
+    anterior = planos.normalizar(sessao.get("empresa_plano"))
+    if novo_plano != anterior:
+        banco.definir_plano_empresa(sessao["empresa_id"], novo_plano)
+        _auditar(sessao, "plano_alterado",
+                 f"{planos.PLANOS[anterior]['nome']} → "
+                 f"{planos.PLANOS[novo_plano]['nome']}")
+    return jsonify({"plano": planos.resumo_plano(novo_plano)})
 
 
 # ---------- Dashboard, histórico e alertas ----------
@@ -250,6 +369,9 @@ def processar_planilha():
 
     arquivo = request.files.get("planilha")
     modelo = request.form.get("modelo", "vendas")
+    erro_plano = exigir_modelo(sessao, modelo)
+    if erro_plano:
+        return erro_plano
     unidade = (request.form.get("unidade") or "").strip()[:80]
 
     if arquivo is None or not arquivo.filename:
@@ -292,7 +414,10 @@ def historico():
     sessao, erro = exigir_login()
     if erro:
         return erro
-    return jsonify({"relatorios": banco.listar_relatorios(sessao["empresa_id"])})
+    liberados = planos.modelos_do_plano(sessao.get("empresa_plano"))
+    return jsonify({"relatorios": [
+        r for r in banco.listar_relatorios(sessao["empresa_id"])
+        if r["modelo"] in liberados]})
 
 
 @app.get("/api/historico/<int:relatorio_id>")
@@ -305,6 +430,9 @@ def historico_detalhe(relatorio_id):
         # 404 também quando o relatório é de outra empresa: não
         # confirmamos a existência de dado alheio.
         return jsonify({"erro": "Relatório não encontrado."}), 404
+    erro_plano = exigir_modelo(sessao, registro["modelo"])
+    if erro_plano:
+        return erro_plano
     resultado = registro["resultado"]
     resultado["relatorio_id"] = registro["id"]
     resultado["nome_arquivo"] = registro["nome_arquivo"]
@@ -323,6 +451,12 @@ def historico_excluir(relatorio_id):
     erro_papel = exigir_papel(sessao, "dono")
     if erro_papel:
         return erro_papel
+    registro = banco.buscar_relatorio(sessao["empresa_id"], relatorio_id)
+    if registro is None:
+        return jsonify({"erro": "Relatório não encontrado."}), 404
+    erro_plano = exigir_modelo(sessao, registro["modelo"])
+    if erro_plano:
+        return erro_plano
     if not banco.excluir_relatorio(sessao["empresa_id"], relatorio_id):
         return jsonify({"erro": "Relatório não encontrado."}), 404
     _auditar(sessao, "relatorio_excluido", f"relatório {relatorio_id}")
@@ -335,8 +469,11 @@ def alertas():
     sessao, erro = exigir_login()
     if erro:
         return erro
+    liberados = planos.modelos_do_plano(sessao.get("empresa_plano"))
     painel = []
     for registro in banco.ultimos_relatorios_por_modelo(sessao["empresa_id"]):
+        if registro["modelo"] not in liberados:
+            continue
         for alerta in registro["resultado"].get("alertas", []):
             painel.append({**alerta,
                            "modelo": registro["modelo"],
@@ -360,6 +497,9 @@ def relatorio_pdf():
     resultado = request.get_json(silent=True)
     if not isinstance(resultado, dict) or not resultado.get("kpis"):
         return jsonify({"erro": "Gere o dashboard antes de baixar o relatório."}), 400
+    erro_plano = exigir_modelo(sessao, resultado.get("modelo"))
+    if erro_plano:
+        return erro_plano
     try:
         pdf = gerar_pdf(resultado)
     except Exception:
@@ -463,7 +603,8 @@ def aceitar_convite():
     if aceito is None:
         return jsonify({"erro": "Convite inválido, expirado ou já usado. "
                                 "Peça um novo convite ao dono da empresa."}), 400
-    usuario_id, empresa_id, empresa_nome, email, papel = aceito
+    (usuario_id, empresa_id, empresa_nome, email, papel,
+     empresa_plano) = aceito
     try:
         banco.registrar_auditoria(empresa_id, usuario_id, nome,
                                   "convite_aceito", f"{email} · papel {papel}")
@@ -471,7 +612,8 @@ def aceitar_convite():
         logger.exception("Falha ao registrar auditoria (convite aceito)")
     return _resposta_com_sessao(
         _dados_usuario({"nome": nome, "email": email, "papel": papel,
-                        "empresa_nome": empresa_nome}),
+                        "empresa_nome": empresa_nome,
+                        "empresa_plano": empresa_plano}),
         usuario_id, status=201)
 
 
@@ -585,6 +727,9 @@ def _exportar(gerador, tipo, nome_arquivo, rotulo):
     resultado = request.get_json(silent=True)
     if not isinstance(resultado, dict) or not resultado.get("kpis"):
         return jsonify({"erro": "Gere o dashboard antes de baixar o relatório."}), 400
+    erro_plano = exigir_modelo(sessao, resultado.get("modelo"))
+    if erro_plano:
+        return erro_plano
     try:
         conteudo = gerador(resultado)
     except Exception:
@@ -667,12 +812,19 @@ def salvar_agendamento():
 
 # ---------- Meta x realizado ----------
 
-def _metas_com_realizado(empresa_id):
-    """Metas da empresa com o realizado do relatório mais recente."""
+def _metas_com_realizado(empresa_id, plano=None):
+    """Metas da empresa com o realizado do relatório mais recente.
+
+    Com plano informado, metas de modelos fora dele ficam escondidas
+    (guardadas, sem apagar) até um plano que inclua o modelo.
+    """
+    liberados = planos.modelos_do_plano(plano)
     ultimos = {r["modelo"]: r
                for r in banco.ultimos_relatorios_por_modelo(empresa_id)}
     metas = []
     for meta in banco.listar_metas(empresa_id):
+        if meta["modelo"] not in liberados:
+            continue
         registro = ultimos.get(meta["modelo"])
         realizado = None
         formato = "numero"
@@ -697,7 +849,8 @@ def metas():
     sessao, erro = exigir_login()
     if erro:
         return erro
-    return jsonify({"metas": _metas_com_realizado(sessao["empresa_id"])})
+    return jsonify({"metas": _metas_com_realizado(sessao["empresa_id"],
+                             sessao.get("empresa_plano"))})
 
 
 @app.put("/api/metas")
@@ -718,6 +871,9 @@ def definir_meta():
     modelos_validos = {m["id"] for m in listar_modelos()}
     if modelo not in modelos_validos:
         return jsonify({"erro": "Modelo inválido."}), 400
+    erro_plano = exigir_modelo(sessao, modelo)
+    if erro_plano:
+        return erro_plano
     if not indicador:
         return jsonify({"erro": "Informe o indicador da meta "
                                 "(ex.: Receita total)."}), 400
@@ -729,7 +885,8 @@ def definir_meta():
                        float(valor_meta))
     _auditar(sessao, "meta_definida",
              f"{modelo} · {indicador}: {valor_meta}")
-    return jsonify({"metas": _metas_com_realizado(sessao["empresa_id"])})
+    return jsonify({"metas": _metas_com_realizado(sessao["empresa_id"],
+                             sessao.get("empresa_plano"))})
 
 
 @app.delete("/api/metas/<int:meta_id>")
@@ -773,6 +930,9 @@ def importar_google_sheets():
     dados = request.get_json(silent=True) or {}
     planilha_id = google_sheets.extrair_id_planilha(dados.get("link"))
     modelo = dados.get("modelo", "vendas")
+    erro_plano = exigir_modelo(sessao, modelo)
+    if erro_plano:
+        return erro_plano
     unidade = _texto(dados, "unidade", 0, 80) or ""
     if not planilha_id:
         return jsonify({"erro": "Cole o link da planilha do Google Sheets "
@@ -815,6 +975,9 @@ def comparar_unidades():
     if erro:
         return erro
     modelo = request.args.get("modelo", "vendas")
+    erro_plano = exigir_modelo(sessao, modelo)
+    if erro_plano:
+        return erro_plano
     registros = banco.ultimos_relatorios_por_unidade(
         sessao["empresa_id"], modelo)
     indicadores = []
@@ -857,6 +1020,9 @@ def planilha_modelo(modelo_id):
     sessao, erro = exigir_login()
     if erro:
         return erro
+    erro_plano = exigir_modelo(sessao, modelo_id)
+    if erro_plano:
+        return erro_plano
     conteudo = gerar_planilha_modelo(modelo_id)
     if conteudo is None:
         return jsonify({"erro": "Modelo não encontrado."}), 404

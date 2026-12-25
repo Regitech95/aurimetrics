@@ -44,6 +44,16 @@
           <label for="acesso-empresa">Nome da empresa</label>
           <input id="acesso-empresa" type="text" autocomplete="organization" maxlength="120">
         </div>
+        <div class="campo" id="campo-plano" hidden>
+          <label for="acesso-plano">Plano da empresa</label>
+          <select id="acesso-plano">
+            <option value="completo" selected>Aurimetrics Completo — todos os módulos</option>
+            <option value="contabilidade">Aurimetrics Contabilidade — escritório contábil</option>
+            <option value="lojas">Aurimetrics Lojas — comércio e filiais</option>
+            <option value="servicos">Aurimetrics Serviços — prestadores de serviço</option>
+          </select>
+          <p class="campo-ajuda">Dá para trocar depois, sem perder nada do que já foi gerado.</p>
+        </div>
         <div class="campo" id="campo-nome" hidden>
           <label for="acesso-nome">Seu nome</label>
           <input id="acesso-nome" type="text" autocomplete="name" maxlength="120">
@@ -155,14 +165,14 @@
       <div id="lista-alertas" class="alertas"></div>
     </section>
 
-    <section class="painel" aria-labelledby="titulo-historico">
+    <section class="painel" id="painel-historico" aria-labelledby="titulo-historico">
       <h2 id="titulo-historico">Histórico de relatórios</h2>
       <p class="acesso-ajuda">Cada dashboard gerado fica salvo aqui para
          reabrir quando quiser. A planilha original não é guardada.</p>
       <div id="lista-historico" class="historico"></div>
     </section>
 
-    <section class="painel" aria-labelledby="titulo-metas">
+    <section class="painel" id="painel-metas" aria-labelledby="titulo-metas">
       <h2 id="titulo-metas">Meta x realizado</h2>
       <p class="acesso-ajuda">Defina a meta de um indicador e acompanhe
          quanto já foi alcançado no relatório mais recente da área.
@@ -188,7 +198,7 @@
       <p id="mensagem-metas" class="mensagem" role="status" aria-live="polite"></p>
     </section>
 
-    <section class="painel" aria-labelledby="titulo-unidades">
+    <section class="painel" id="painel-unidades" aria-labelledby="titulo-unidades">
       <h2 id="titulo-unidades">Comparar filiais/unidades</h2>
       <p class="acesso-ajuda">Informe a unidade ao enviar cada planilha e
          compare os indicadores lado a lado (relatório mais recente de
@@ -203,7 +213,7 @@
       <div id="comparacao-unidades" class="tabela-rolagem"></div>
     </section>
 
-    <section class="painel" aria-labelledby="titulo-equipe">
+    <section class="painel" id="painel-equipe" aria-labelledby="titulo-equipe">
       <h2 id="titulo-equipe">Equipe da empresa</h2>
       <p class="acesso-ajuda"><strong>Dono</strong> gerencia tudo;
          <strong>membro</strong> gera dashboards e exporta;
@@ -230,7 +240,7 @@
       <p id="mensagem-equipe" class="mensagem" role="status" aria-live="polite"></p>
     </section>
 
-    <section class="painel" aria-labelledby="titulo-agendamento">
+    <section class="painel" id="painel-agendamento" aria-labelledby="titulo-agendamento">
       <h2 id="titulo-agendamento">Relatório agendado por e-mail</h2>
       <p class="acesso-ajuda">Um resumo com indicadores, alertas e o PDF
          do relatório mais recente, no dia e horário escolhidos.
@@ -265,7 +275,7 @@
       <p id="mensagem-agendamento" class="mensagem" role="status" aria-live="polite"></p>
     </section>
 
-    <section class="painel" aria-labelledby="titulo-contabilidade">
+    <section class="painel" id="painel-contabilidade" aria-labelledby="titulo-contabilidade">
       <h2 id="titulo-contabilidade">Contabilidade terceirizada</h2>
       <p class="acesso-ajuda">Para escritório que atende várias empresas:
          carteira de clientes, documentos recebidos, obrigações e
@@ -373,6 +383,13 @@
       <p id="honorarios-resumo" class="acesso-ajuda"></p>
       <div id="lista-honorarios" class="historico"></div>
       <p id="mensagem-contabilidade" class="mensagem" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="painel" id="painel-plano" aria-labelledby="titulo-plano">
+      <h2 id="titulo-plano">Plano da empresa</h2>
+      <p class="acesso-ajuda" id="plano-atual"></p>
+      <div id="lista-planos" class="modelos"></div>
+      <p id="mensagem-plano" class="mensagem" role="status" aria-live="polite"></p>
     </section>
 
     <section class="painel" id="painel-auditoria" aria-labelledby="titulo-auditoria" hidden>

@@ -69,6 +69,7 @@ let graficosAtivos = [];
 let ultimoResultado = null;
 let tokenCsrf = "";
 let modoAcesso = "entrar";
+let planoAtual = null;
 
 function cabecalhosCsrf(extra = {}) {
   return { ...extra, "X-CSRF-Token": tokenCsrf };
@@ -113,6 +114,10 @@ async function carregarModelos() {
 }
 
 function desenharModelos() {
+  if (modelosDisponiveis.length &&
+      !modelosDisponiveis.some((m) => m.id === modeloSelecionado)) {
+    modeloSelecionado = modelosDisponiveis[0].id;
+  }
   const caixa = el("modelos");
   caixa.innerHTML = "";
   for (const modelo of modelosDisponiveis) {
@@ -615,6 +620,7 @@ function trocarModoAcesso(modo) {
   el("aba-entrar").setAttribute("aria-selected", !criando);
   el("aba-criar").setAttribute("aria-selected", criando);
   el("campo-empresa").hidden = !criando;
+  el("campo-plano").hidden = !criando;
   el("campo-nome").hidden = !criando;
   el("ajuda-senha").hidden = !criando;
   el("acesso-senha").autocomplete = criando ? "new-password" : "current-password";
@@ -624,16 +630,47 @@ function trocarModoAcesso(modo) {
   mostrarMensagemAcesso("");
 }
 
+// Seções da tela por módulo: fora do plano, a seção some (e a API
+// também bloqueia — esconder na tela é só a parte visível).
+const PAINEL_POR_MODULO = {
+  historico: "painel-historico",
+  metas: "painel-metas",
+  comparar_unidades: "painel-unidades",
+  equipe: "painel-equipe",
+  agendamento: "painel-agendamento",
+  contabilidade_terceirizada: "painel-contabilidade",
+};
+
+function temModulo(modulo) {
+  return !planoAtual || planoAtual.modulos.includes(modulo);
+}
+
+function aplicarPlano(plano) {
+  planoAtual = plano || null;
+  for (const [modulo, painel] of Object.entries(PAINEL_POR_MODULO)) {
+    el(painel).hidden = !temModulo(modulo);
+  }
+  el("btn-tv").hidden = !temModulo("painel_tv");
+  if (planoAtual) {
+    el("plano-atual").textContent =
+      `Plano atual: ${planoAtual.nome}. ${planoAtual.descricao} ` +
+      "Trocar de plano não apaga nada do que já foi gerado.";
+  }
+}
+
 function mostrarAreaEmpresa(dados) {
   tokenCsrf = dados.csrf || tokenCsrf;
   meuPapel = dados.usuario.papel || "dono";
   el("painel-acesso").hidden = true;
   el("area-empresa").hidden = false;
   el("topo-usuario").hidden = false;
+  const nomePlano = dados.empresa.plano ? dados.empresa.plano.nome : "";
   el("topo-empresa").textContent =
-    `${dados.empresa.nome} · ${dados.usuario.nome} (${meuPapel})`;
+    `${dados.empresa.nome} · ${dados.usuario.nome} (${meuPapel})` +
+    (nomePlano ? ` · ${nomePlano}` : "");
   // Leitor só consulta: o painel de envio some para ele.
   el("painel-envio").hidden = meuPapel === "leitor";
+  aplicarPlano(dados.empresa.plano);
   carregarModelos();
   carregarHistorico();
   carregarAlertas();
@@ -641,7 +678,85 @@ function mostrarAreaEmpresa(dados) {
   carregarAgendamento();
   carregarMetas();
   carregarAuditoria();
-  carregarContabilidade();
+  carregarPlanos();
+  if (temModulo("contabilidade_terceirizada")) carregarContabilidade();
+}
+
+// ---------- Planos ----------
+
+function mensagemPlano(texto, tipo = "") {
+  const mensagem = el("mensagem-plano");
+  mensagem.textContent = texto;
+  mensagem.className = "mensagem " + tipo;
+}
+
+async function carregarPlanos() {
+  try {
+    const resposta = await chamarApi("/api/planos", {}, 15000);
+    if (!resposta.ok) return;
+    const dados = await resposta.json();
+    if (dados.atual) aplicarPlano(dados.atual);
+    const caixa = el("lista-planos");
+    caixa.innerHTML = "";
+    for (const plano of dados.planos) {
+      const atual = planoAtual && plano.id === planoAtual.id;
+      const cartao = document.createElement("div");
+      cartao.className = "modelo" + (atual ? " selecionado" : "");
+      const modelos = plano.modelos.map((m) => m.nome).join(", ");
+      const modulos = plano.modulos.map((m) => m.nome).join(" · ");
+      cartao.innerHTML = `<h3></h3><p class="plano-descricao"></p>
+        <p><strong>Modelos:</strong> <span class="plano-modelos"></span></p>
+        <p><strong>Módulos:</strong> <span class="plano-modulos"></span></p>`;
+      cartao.querySelector("h3").textContent = plano.nome;
+      cartao.querySelector(".plano-descricao").textContent = plano.descricao;
+      cartao.querySelector(".plano-modelos").textContent = modelos;
+      cartao.querySelector(".plano-modulos").textContent = modulos;
+      const botao = document.createElement("button");
+      botao.type = "button";
+      botao.className = "btn " + (atual ? "btn-secundario" : "btn-principal");
+      botao.textContent = atual ? "Plano atual" : "Trocar para este plano";
+      botao.disabled = atual || meuPapel !== "dono";
+      if (!atual && meuPapel !== "dono") {
+        botao.title = "Só o dono da empresa troca de plano.";
+      }
+      botao.addEventListener("click", () => trocarPlano(plano.id));
+      cartao.appendChild(botao);
+      caixa.appendChild(cartao);
+    }
+    if (meuPapel !== "dono") {
+      mensagemPlano("Só o dono da empresa pode trocar de plano.");
+    }
+  } catch (erro) {
+    mensagemPlano(mensagemFalhaServidor(erro, "carregar os planos"),
+                  "erro");
+  }
+}
+
+async function trocarPlano(planoId) {
+  mensagemPlano("Trocando de plano...", "carregando");
+  try {
+    const resposta = await chamarApi("/api/plano", {
+      method: "PUT",
+      headers: cabecalhosCsrf({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ plano: planoId }),
+    }, 20000);
+    const dados = await resposta.json().catch(() => ({}));
+    if (!resposta.ok) {
+      mensagemPlano(dados.erro || "Não consegui trocar de plano.", "erro");
+      return;
+    }
+    aplicarPlano(dados.plano);
+    mensagemPlano(`Plano alterado para ${dados.plano.nome}. ` +
+                  "Nada do que já foi gerado foi apagado.", "sucesso");
+    carregarModelos();
+    carregarHistorico();
+    carregarAlertas();
+    carregarMetas();
+    carregarPlanos();
+    if (temModulo("contabilidade_terceirizada")) carregarContabilidade();
+  } catch (erro) {
+    mensagemPlano(mensagemFalhaServidor(erro, "trocar de plano"), "erro");
+  }
 }
 
 function mostrarTelaAcesso() {
@@ -666,6 +781,7 @@ async function enviarAcesso(evento) {
   if (modoAcesso === "criar") {
     corpo.empresa = el("acesso-empresa").value.trim();
     corpo.nome = el("acesso-nome").value.trim();
+    corpo.plano = el("acesso-plano").value;
   }
   try {
     const resposta = await chamarApi(
@@ -1268,6 +1384,7 @@ const NOMES_ACAO = {
   meta_definida: "Definiu meta",
   meta_excluida: "Excluiu meta",
   importacao_google_sheets: "Importou do Google Sheets",
+  plano_alterado: "Trocou de plano",
 };
 
 async function carregarAuditoria() {

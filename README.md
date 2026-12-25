@@ -80,6 +80,12 @@ por módulos sem reconstruir a base.
   linhas para corrigir na origem
 - **Planilhas-modelo prontas por área** para baixar (.xlsx com as
   colunas certas, linhas de exemplo e aba de instruções)
+- **Planos por tipo de empresa, dentro do mesmo sistema**:
+  Aurimetrics Contabilidade, Aurimetrics Lojas, Aurimetrics Serviços
+  e Aurimetrics Completo. Cada empresa escolhe o plano no cadastro
+  (ou começa no Completo) e vê na tela só os módulos e modelos do
+  plano dela; o dono troca de plano quando quiser, sem cobrança por
+  enquanto e sem apagar nada do que já foi gerado (ver "Planos")
 - **Contabilidade terceirizada** (escritório que atende várias
   empresas): carteira de clientes com quem enviou documentos e quem
   está pendente, calendário de obrigações e vencimentos por cliente
@@ -105,6 +111,45 @@ por módulos sem reconstruir a base.
 Colunas opcionais de cada modelo enriquecem o dashboard quando presentes
 (ex.: Categoria, Vendedor e Região em Vendas; Prazo e Honorários em Advocacia).
 
+## Planos
+
+Um sistema só, organizado em pacotes — não são sistemas separados.
+Cada empresa tem um plano e alcança (na tela e na API) somente os
+módulos e modelos dele:
+
+| Plano | Para quem | Modelos de relatório | Módulos especializados |
+| --- | --- | --- | --- |
+| **Aurimetrics Contabilidade** | Escritório contábil/financeiro que atende várias empresas | Contabilidade, Financeiro, Recursos humanos | Contabilidade terceirizada (carteira, obrigações, fechamento, honorários, tarefas) |
+| **Aurimetrics Lojas** | Comércio e lojas, com ou sem filiais | Vendas, Estoque, Marketing, Financeiro | Comparar filiais/unidades, Painel para TV |
+| **Aurimetrics Serviços** | Prestadores de serviço | Atendimento, Advocacia, Financeiro, Recursos humanos, Marketing | Comparar filiais/unidades |
+| **Aurimetrics Completo** | Empresa que faz de tudo um pouco | Todos os 8 modelos | Todos os módulos |
+
+Módulos-base em **todos** os planos: dashboard de planilhas,
+histórico, alertas automáticos, exportações (PDF/Excel/slides),
+equipe com papéis, auditoria, meta x realizado, relatório agendado
+por e-mail, importação do Google Sheets e planilhas-modelo dos
+modelos do plano.
+
+Regras:
+
+- A empresa escolhe o plano no cadastro; sem escolha (e empresas
+  criadas antes dos planos) começam no **Completo**.
+- O **dono** troca de plano na tela "Plano da empresa" (rota
+  `PUT /api/plano`), sem cobrança por enquanto — assinatura é etapa
+  de lançamento. Membro e leitor não trocam. A troca vale na hora e
+  fica registrada na auditoria.
+- Módulo ou modelo fora do plano responde **403** com explicação
+  clara (`codigo: "fora_do_plano"`, plano atual e planos que incluem
+  o recurso), sem entregar dado nenhum. Na tela, a seção do módulo
+  fora do plano simplesmente não aparece.
+- Trocar para um plano menor **não apaga nada**: relatórios, metas,
+  alertas e registros de módulos fora do plano ficam guardados e
+  voltam a aparecer se a empresa retornar a um plano que os inclua.
+  Nem excluir um relatório fora do plano é permitido enquanto ele
+  estiver escondido.
+- O isolamento entre empresas continua valendo dentro de cada plano:
+  dado de outra empresa responde 404, como se não existisse.
+
 ## Arquitetura
 
 ```
@@ -119,6 +164,7 @@ aurimetrics/
 │   ├── decisoes.py       # saúde 0-10, simulador "e se", qualidade da planilha
 │   ├── modelos_prontos.py # planilhas-modelo .xlsx por área para baixar
 │   ├── contabilidade.py  # regras da contabilidade terceirizada
+│   ├── planos.py         # planos/pacotes: módulos e modelos por plano
 │   ├── relatorio.py      # geração do relatório em PDF para reunião
 │   ├── exportacao.py     # exportação em Excel (.xlsx) e slides (.pptx)
 │   ├── email_envio.py    # envio de e-mail desacoplado (SMTP por ambiente)
@@ -133,7 +179,8 @@ aurimetrics/
 │   ├── test_contas_historico_alertas.py
 │   ├── test_equipe_recuperacao_exportacao_agendamento.py
 │   ├── test_metas_unidades_google_auditoria_analises.py
-│   └── test_saude_simulador_contabilidade.py
+│   ├── test_saude_simulador_contabilidade.py
+│   └── test_planos.py
 ├── Dockerfile            # imagem do backend
 ├── nginx/default.conf    # frontend + proxy /api para o backend
 ├── docker-compose.yml    # backend + frontend juntos
@@ -150,7 +197,9 @@ servidor e, no futuro, processar planilhas em fila sem mudar a lógica.
 | Rota | Método | Descrição |
 | --- | --- | --- |
 | `/api/saude` | GET | Verificação de saúde do serviço |
-| `/api/modelos` | GET | Lista os modelos e as colunas esperadas |
+| `/api/modelos` | GET | Lista os modelos e as colunas esperadas (com login, só os do plano da empresa) |
+| `/api/planos` | GET | Catálogo de planos/módulos e, com login, o plano atual da empresa |
+| `/api/plano` | PUT | Dono troca o plano da empresa (sem cobrança por enquanto) |
 | `/api/cadastro` | POST | Cria a empresa e o primeiro usuário e abre a sessão |
 | `/api/login` | POST | Entra com e-mail e senha |
 | `/api/sair` | POST | Encerra a sessão |
@@ -192,8 +241,13 @@ servidor e, no futuro, processar planilhas em fila sem mudar a lógica.
 | `/api/contabilidade/tarefas/<id>` | PATCH / DELETE | Conclui/atualiza ou exclui tarefa |
 | `/api/contabilidade/relatorio-cliente` | POST | PDF mensal com a identidade do escritório para enviar ao cliente |
 
-Rotas além de `/api/saude`, `/api/modelos`, `/api/convites/aceitar`,
-`/api/recuperar-senha` e `/api/redefinir-senha` exigem login. Pedidos
+Rotas além de `/api/saude`, `/api/modelos`, `/api/planos`,
+`/api/convites/aceitar`, `/api/recuperar-senha` e
+`/api/redefinir-senha` exigem login. Módulo ou modelo fora do plano
+da empresa responde 403 (`codigo: "fora_do_plano"`) em qualquer rota
+dele — inclusive gerar dashboard, importar, baixar planilha-modelo,
+definir meta, reabrir/excluir relatório e exportar resultado de
+modelo fora do plano. Pedidos
 que alteram dados levam o cabeçalho `X-CSRF-Token` entregue no login e
 em `/api/eu`. Papéis: gerar dashboard e importar pedem dono ou membro;
 gerenciar equipe, metas, agendamento, excluir histórico e ver a
@@ -360,12 +414,17 @@ guardado cifrado no banco.
       a identidade do escritório, honorários (quem pagou, quem
       atrasou, receita por cliente) e tarefas da equipe por cliente
       e prazo
+- [x] Planos/pacotes dentro do mesmo sistema: Aurimetrics
+      Contabilidade, Lojas, Serviços e Completo — cada empresa vê só
+      os módulos/modelos do plano dela, dono troca sem apagar dados,
+      rota fora do plano responde 403 claro
 - [ ] Processamento em fila para planilhas grandes e muitos acessos simultâneos
 
 ### Etapa de lançamento (quando for vender)
 
-- [ ] Planos por assinatura mensal (pequena, média e grande empresa),
-      com pagamento recorrente — nada é cobrado antes disso
+- [ ] Assinatura mensal dos planos (Contabilidade, Lojas, Serviços,
+      Completo), com pagamento recorrente e teste grátis — nada é
+      cobrado antes disso; hoje o dono troca de plano livremente
 - [ ] Página de vendas do Aurimetrics, com teste grátis
 - [ ] Termos de uso e política de privacidade (LGPD)
 
