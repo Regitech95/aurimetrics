@@ -13,6 +13,15 @@ invencível; o que existe é proteção em camadas e cuidado contínuo).
   jeito que você digitou" — ela é transformada por uma função
   própria para senhas. Tentativas repetidas de adivinhar a senha são
   bloqueadas por alguns minutos.
+- **Verificação em duas etapas para o dono**: quem manda na conta
+  pode ativar uma segunda trava — além da senha, entrar pede o
+  código de um aplicativo autenticador no celular. Mesmo que alguém
+  descubra a senha, sem o celular não entra. Se o celular for
+  perdido, códigos de recuperação guardados pelo dono (cada um vale
+  uma vez) permitem entrar e cadastrar um aparelho novo.
+- **Sessão que expira sozinha**: se o computador ficar aberto e
+  parado por um tempo (60 minutos), o Aurimetrics pede login de
+  novo. Isso protege contra alguém usar a conta esquecida aberta.
 - **Cada empresa isolada**: o espaço da sua empresa é separado do de
   qualquer outra. Outra empresa não enxerga seus relatórios, seus
   funcionários nem seus clientes — para ela, é como se não existissem.

@@ -29,6 +29,14 @@ _DIRETORIO = os.path.dirname(os.path.abspath(__file__))
 CAMINHO_PADRAO = os.path.join(_DIRETORIO, "dados", "aurimetrics.db")
 
 SESSAO_DIAS = 7
+# Sessão parada por muito tempo pede login de novo, mesmo dentro
+# dos 7 dias: protege o computador esquecido aberto. Ajustável por
+# AURIMETRICS_SESSAO_INATIVIDADE_MINUTOS (0 desliga, uso local).
+SESSAO_INATIVIDADE_MINUTOS_PADRAO = 60
+# Desafio da verificação em duas etapas no login: curto e com
+# poucas tentativas, para o código de 6 dígitos não virar alvo.
+DESAFIO_LOGIN_MINUTOS = 5
+MAX_TENTATIVAS_DESAFIO = 5
 # Bloqueio simples contra tentativa repetida de senha.
 MAX_TENTATIVAS_LOGIN = 8
 JANELA_TENTATIVAS_MINUTOS = 15
@@ -141,6 +149,38 @@ def inicializar():
                 token_hash TEXT NOT NULL UNIQUE,
                 csrf TEXT NOT NULL,
                 criada_em TEXT NOT NULL,
+                expira_em TEXT NOT NULL,
+                ultima_atividade_em TEXT
+            );
+            -- Verificação em duas etapas do dono: segredo do
+            -- autenticador (cifrado quando há chave no ambiente,
+            -- ver seguranca.py) e códigos de recuperação só como
+            -- resumo (hash), de uso único.
+            CREATE TABLE IF NOT EXISTS dois_fatores (
+                usuario_id INTEGER PRIMARY KEY REFERENCES usuarios(id),
+                segredo_guardado TEXT NOT NULL,
+                ativo INTEGER NOT NULL DEFAULT 0,
+                ultimo_contador INTEGER,
+                criado_em TEXT NOT NULL,
+                confirmado_em TEXT
+            );
+            CREATE TABLE IF NOT EXISTS codigos_recuperacao (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                usuario_id INTEGER NOT NULL REFERENCES usuarios(id),
+                codigo_hash TEXT NOT NULL UNIQUE,
+                criado_em TEXT NOT NULL,
+                usado_em TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_codigos_recuperacao_usuario
+                ON codigos_recuperacao (usuario_id, usado_em);
+            -- Senha conferida, aguardando o código da segunda
+            -- etapa: token curto, guardado só como resumo.
+            CREATE TABLE IF NOT EXISTS desafios_login (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                usuario_id INTEGER NOT NULL REFERENCES usuarios(id),
+                token_hash TEXT NOT NULL UNIQUE,
+                tentativas INTEGER NOT NULL DEFAULT 0,
+                criado_em TEXT NOT NULL,
                 expira_em TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS tentativas_login (
@@ -311,6 +351,16 @@ def inicializar():
                 " DEFAULT 1")
         # Bancos criados antes dos planos: empresa existente entra no
         # Completo, que é o que ela já usava (tudo liberado).
+        # Bancos criados antes da expiração por inatividade: a
+        # última atividade começa valendo a criação da sessão.
+        colunas_sessoes = {linha[1] for linha in
+                           conexao.execute("PRAGMA table_info(sessoes)")}
+        if "ultima_atividade_em" not in colunas_sessoes:
+            conexao.execute(
+                "ALTER TABLE sessoes ADD COLUMN ultima_atividade_em TEXT")
+            conexao.execute(
+                "UPDATE sessoes SET ultima_atividade_em = criada_em"
+                " WHERE ultima_atividade_em IS NULL")
         colunas_empresas = {linha[1] for linha in
                             conexao.execute("PRAGMA table_info(empresas)")}
         if "plano" not in colunas_empresas:
@@ -466,6 +516,15 @@ def _hash_token(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def minutos_inatividade_sessao():
+    """Minutos sem uso até a sessão pedir login de novo (0 desliga)."""
+    bruto = os.environ.get("AURIMETRICS_SESSAO_INATIVIDADE_MINUTOS", "")
+    try:
+        return max(0, int(bruto))
+    except ValueError:
+        return SESSAO_INATIVIDADE_MINUTOS_PADRAO
+
+
 def criar_sessao(usuario_id):
     """Cria a sessão e devolve (token, csrf) para o cookie e a tela."""
     token = secrets.token_urlsafe(32)
@@ -473,23 +532,33 @@ def criar_sessao(usuario_id):
     agora = _agora()
     with conectar() as conexao:
         conexao.execute(
-            "INSERT INTO sessoes (usuario_id, token_hash, csrf, criada_em, expira_em)"
-            " VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO sessoes (usuario_id, token_hash, csrf, criada_em,"
+            " expira_em, ultima_atividade_em) VALUES (?, ?, ?, ?, ?, ?)",
             (usuario_id, _hash_token(token), csrf,
-             _iso(agora), _iso(agora + timedelta(days=SESSAO_DIAS))),
+             _iso(agora), _iso(agora + timedelta(days=SESSAO_DIAS)),
+             _iso(agora)),
         )
     return token, csrf
 
 
 def buscar_sessao(token):
-    """Usuário e empresa da sessão, ou None se inválida/expirada."""
+    """Usuário e empresa da sessão, ou None se inválida/expirada.
+
+    Expira de dois jeitos: no prazo máximo (SESSAO_DIAS) e por
+    inatividade (minutos sem nenhum pedido). Cada pedido válido
+    renova a última atividade, com no máximo uma gravação por
+    minuto para não escrever no banco a cada clique.
+    """
     if not token:
         return None
+    agora = _agora()
     with conectar() as conexao:
         linha = conexao.execute(
-            "SELECT s.csrf, s.expira_em, u.id AS usuario_id, u.nome AS usuario_nome,"
-            "       u.email, u.papel, u.empresa_id, e.nome AS empresa_nome,"
-            "       e.plano AS empresa_plano"
+            "SELECT s.csrf, s.expira_em, s.ultima_atividade_em,"
+            "       s.criada_em, u.id AS usuario_id,"
+            "       u.nome AS usuario_nome,"
+            "       u.email, u.papel, u.empresa_id,"
+            "       e.nome AS empresa_nome, e.plano AS empresa_plano"
             " FROM sessoes s"
             " JOIN usuarios u ON u.id = s.usuario_id"
             " JOIN empresas e ON e.id = u.empresa_id"
@@ -498,11 +567,24 @@ def buscar_sessao(token):
         ).fetchone()
         if linha is None:
             return None
-        if linha["expira_em"] <= _iso(_agora()):
+        ultima = linha["ultima_atividade_em"] or linha["criada_em"]
+        limite_inatividade = minutos_inatividade_sessao()
+        parada_desde = _iso(agora - timedelta(
+            minutes=limite_inatividade)) if limite_inatividade else None
+        if linha["expira_em"] <= _iso(agora) or (
+                parada_desde is not None and ultima <= parada_desde):
             conexao.execute("DELETE FROM sessoes WHERE token_hash = ?",
                             (_hash_token(token),))
             return None
-    return dict(linha)
+        if ultima <= _iso(agora - timedelta(seconds=60)):
+            conexao.execute(
+                "UPDATE sessoes SET ultima_atividade_em = ?"
+                " WHERE token_hash = ?",
+                (_iso(agora), _hash_token(token)))
+    sessao = dict(linha)
+    sessao.pop("ultima_atividade_em", None)
+    sessao.pop("criada_em", None)
+    return sessao
 
 
 def encerrar_sessao(token):
@@ -510,6 +592,226 @@ def encerrar_sessao(token):
         return
     with conectar() as conexao:
         conexao.execute("DELETE FROM sessoes WHERE token_hash = ?",
+                        (_hash_token(token),))
+
+
+def encerrar_outras_sessoes(usuario_id, token_atual):
+    """Encerra as sessões do usuário, menos a atual.
+
+    Usado ao ativar/desativar a verificação em duas etapas: quem
+    estava logado em outro aparelho entra de novo, já com a
+    proteção nova valendo.
+    """
+    with conectar() as conexao:
+        conexao.execute(
+            "DELETE FROM sessoes WHERE usuario_id = ?"
+            " AND token_hash <> ?",
+            (usuario_id, _hash_token(token_atual or "")))
+
+
+# ---------- Verificação em duas etapas ----------
+
+def estado_dois_fatores(usuario_id):
+    with conectar() as conexao:
+        linha = conexao.execute(
+            "SELECT ativo, confirmado_em FROM dois_fatores"
+            " WHERE usuario_id = ?", (usuario_id,)).fetchone()
+        restantes = conexao.execute(
+            "SELECT COUNT(*) FROM codigos_recuperacao"
+            " WHERE usuario_id = ? AND usado_em IS NULL",
+            (usuario_id,)).fetchone()[0]
+    return {
+        "ativo": bool(linha and linha["ativo"]),
+        "pendente": bool(linha and not linha["ativo"]),
+        "confirmado_em": linha["confirmado_em"] if linha else None,
+        "codigos_recuperacao_restantes": restantes if linha else 0,
+    }
+
+
+def dois_fatores_ativo(usuario_id):
+    return estado_dois_fatores(usuario_id)["ativo"]
+
+
+def iniciar_dois_fatores(usuario_id, segredo_guardado):
+    """Guarda o segredo pendente. False se já estiver ativo."""
+    agora = _iso(_agora())
+    with conectar() as conexao:
+        atual = conexao.execute(
+            "SELECT ativo FROM dois_fatores WHERE usuario_id = ?",
+            (usuario_id,)).fetchone()
+        if atual is not None and atual["ativo"]:
+            return False
+        conexao.execute(
+            "INSERT INTO dois_fatores (usuario_id, segredo_guardado,"
+            " ativo, ultimo_contador, criado_em, confirmado_em)"
+            " VALUES (?, ?, 0, NULL, ?, NULL)"
+            " ON CONFLICT(usuario_id) DO UPDATE SET"
+            " segredo_guardado = excluded.segredo_guardado, ativo = 0,"
+            " ultimo_contador = NULL, criado_em = excluded.criado_em,"
+            " confirmado_em = NULL",
+            (usuario_id, segredo_guardado, agora))
+        conexao.execute(
+            "DELETE FROM codigos_recuperacao WHERE usuario_id = ?",
+            (usuario_id,))
+    return True
+
+
+def dados_dois_fatores(usuario_id, somente_ativo=False):
+    """Segredo guardado e último contador usado, ou None."""
+    filtro = " AND ativo = 1" if somente_ativo else ""
+    with conectar() as conexao:
+        linha = conexao.execute(
+            "SELECT segredo_guardado, ativo, ultimo_contador"
+            f" FROM dois_fatores WHERE usuario_id = ?{filtro}",
+            (usuario_id,)).fetchone()
+    return dict(linha) if linha else None
+
+
+def confirmar_dois_fatores(usuario_id, contador, hashes_codigos):
+    """Ativa a verificação e guarda os códigos de recuperação (hash)."""
+    agora = _iso(_agora())
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "UPDATE dois_fatores SET ativo = 1, confirmado_em = ?,"
+            " ultimo_contador = ? WHERE usuario_id = ? AND ativo = 0",
+            (agora, contador, usuario_id))
+        if not cursor.rowcount:
+            return False
+        conexao.execute(
+            "DELETE FROM codigos_recuperacao WHERE usuario_id = ?",
+            (usuario_id,))
+        conexao.executemany(
+            "INSERT INTO codigos_recuperacao"
+            " (usuario_id, codigo_hash, criado_em) VALUES (?, ?, ?)",
+            [(usuario_id, codigo_hash, agora)
+             for codigo_hash in hashes_codigos])
+    return True
+
+
+def registrar_contador_totp(usuario_id, contador):
+    """Marca o passo do código como usado; False se já foi usado.
+
+    É a trava contra reutilizar o mesmo código de 6 dígitos dentro
+    da janela de validade dele.
+    """
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "UPDATE dois_fatores SET ultimo_contador = ?"
+            " WHERE usuario_id = ? AND ativo = 1"
+            " AND (ultimo_contador IS NULL OR ultimo_contador < ?)",
+            (contador, usuario_id, contador))
+        return cursor.rowcount > 0
+
+
+def usar_codigo_recuperacao(usuario_id, codigo_hash):
+    """Consome um código de recuperação; devolve quantos restam.
+
+    None se o código não existe ou já foi usado. A marcação é numa
+    atualização só, então o mesmo código não vale duas vezes nem
+    em pedidos simultâneos.
+    """
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "UPDATE codigos_recuperacao SET usado_em = ?"
+            " WHERE usuario_id = ? AND codigo_hash = ?"
+            " AND usado_em IS NULL",
+            (_iso(_agora()), usuario_id, codigo_hash))
+        if not cursor.rowcount:
+            return None
+        return conexao.execute(
+            "SELECT COUNT(*) FROM codigos_recuperacao"
+            " WHERE usuario_id = ? AND usado_em IS NULL",
+            (usuario_id,)).fetchone()[0]
+
+
+def substituir_codigos_recuperacao(usuario_id, hashes_codigos):
+    """Troca todos os códigos de recuperação (os antigos morrem)."""
+    agora = _iso(_agora())
+    with conectar() as conexao:
+        conexao.execute(
+            "DELETE FROM codigos_recuperacao WHERE usuario_id = ?",
+            (usuario_id,))
+        conexao.executemany(
+            "INSERT INTO codigos_recuperacao"
+            " (usuario_id, codigo_hash, criado_em) VALUES (?, ?, ?)",
+            [(usuario_id, codigo_hash, agora)
+             for codigo_hash in hashes_codigos])
+
+
+def desativar_dois_fatores(usuario_id):
+    with conectar() as conexao:
+        conexao.execute(
+            "DELETE FROM codigos_recuperacao WHERE usuario_id = ?",
+            (usuario_id,))
+        cursor = conexao.execute(
+            "DELETE FROM dois_fatores WHERE usuario_id = ?",
+            (usuario_id,))
+        return cursor.rowcount > 0
+
+
+# ---------- Desafio de login (segunda etapa) ----------
+
+def criar_desafio_login(usuario_id):
+    """Token curto pós-senha, aguardando o código. Um por usuário."""
+    token = secrets.token_urlsafe(32)
+    agora = _agora()
+    with conectar() as conexao:
+        conexao.execute("DELETE FROM desafios_login WHERE usuario_id = ?",
+                        (usuario_id,))
+        conexao.execute(
+            "INSERT INTO desafios_login (usuario_id, token_hash,"
+            " tentativas, criado_em, expira_em) VALUES (?, ?, 0, ?, ?)",
+            (usuario_id, _hash_token(token), _iso(agora),
+             _iso(agora + timedelta(minutes=DESAFIO_LOGIN_MINUTOS))))
+    return token
+
+
+def buscar_desafio_login(token):
+    """Usuário do desafio, ou None se inválido/expirado/esgotado."""
+    if not token or not isinstance(token, str):
+        return None
+    with conectar() as conexao:
+        linha = conexao.execute(
+            "SELECT d.tentativas, d.expira_em, u.id, u.empresa_id,"
+            "       u.nome, u.email, u.papel,"
+            "       e.nome AS empresa_nome, e.plano AS empresa_plano"
+            " FROM desafios_login d"
+            " JOIN usuarios u ON u.id = d.usuario_id"
+            " JOIN empresas e ON e.id = u.empresa_id"
+            " WHERE d.token_hash = ? AND u.ativo = 1",
+            (_hash_token(token),)).fetchone()
+        if linha is None:
+            return None
+        if (linha["expira_em"] <= _iso(_agora())
+                or linha["tentativas"] >= MAX_TENTATIVAS_DESAFIO):
+            conexao.execute(
+                "DELETE FROM desafios_login WHERE token_hash = ?",
+                (_hash_token(token),))
+            return None
+    return dict(linha)
+
+
+def registrar_falha_desafio(token):
+    """Conta a tentativa errada; esgotou, o desafio morre."""
+    with conectar() as conexao:
+        conexao.execute(
+            "UPDATE desafios_login SET tentativas = tentativas + 1"
+            " WHERE token_hash = ?", (_hash_token(token),))
+        linha = conexao.execute(
+            "SELECT tentativas FROM desafios_login WHERE token_hash = ?",
+            (_hash_token(token),)).fetchone()
+        if linha is None:
+            return MAX_TENTATIVAS_DESAFIO
+        if linha["tentativas"] >= MAX_TENTATIVAS_DESAFIO:
+            conexao.execute(
+                "DELETE FROM desafios_login WHERE token_hash = ?",
+                (_hash_token(token),))
+        return linha["tentativas"]
+
+
+def concluir_desafio_login(token):
+    with conectar() as conexao:
+        conexao.execute("DELETE FROM desafios_login WHERE token_hash = ?",
                         (_hash_token(token),))
 
 

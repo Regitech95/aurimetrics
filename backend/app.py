@@ -15,6 +15,11 @@ Rota de módulo/modelo fora do plano responde 403 claro, sem entregar
 dado nenhum; o que já foi gerado fica guardado para quando a empresa
 voltar a um plano que inclua o recurso.
 
+Segurança: o dono pode ativar a verificação em duas etapas
+(código de aplicativo autenticador + códigos de recuperação de uso
+único, ver seguranca.py) e a sessão expira por inatividade,
+pedindo login de novo mesmo dentro do prazo máximo.
+
 Assinatura: conta nova entra em teste grátis de 7 dias (cliente de
 site da Skyauri, primeiro mês grátis). Assinatura pausada deixa a
 empresa em somente leitura — consulta tudo, não gera nem altera —
@@ -22,6 +27,7 @@ sem apagar dado nenhum. A cobrança só liga quando houver plataforma
 de pagamento escolhida (ver assinaturas.py); até lá, nada é cobrado.
 """
 
+import hmac
 import logging
 import os
 import re
@@ -36,6 +42,7 @@ import assinaturas
 import banco
 import contabilidade
 import planos
+import seguranca
 import email_envio
 import google_sheets
 from exportacao import gerar_apresentacao, gerar_excel
@@ -141,7 +148,8 @@ _MODULO_POR_PREFIXO = (
 # responde 402 claro. Entrar, sair, recuperar senha, trocar de
 # plano e assinar continuam funcionando — e nada é apagado.
 _ROTAS_LIVRES_ASSINATURA_PAUSADA = (
-    "/api/login", "/api/cadastro", "/api/sair", "/api/plano",
+    "/api/login", "/api/login/dois-fatores", "/api/cadastro",
+    "/api/sair", "/api/plano",
     "/api/assinatura/checkout", "/api/recuperar-senha",
     "/api/redefinir-senha", "/api/convites/aceitar",
     "/api/pagamentos/webhook",
@@ -153,6 +161,9 @@ def _bloquear_assinatura_pausada():
     if request.method in ("GET", "HEAD", "OPTIONS"):
         return None
     if request.path in _ROTAS_LIVRES_ASSINATURA_PAUSADA:
+        return None
+    # Proteger a própria conta nunca fica atrás da assinatura.
+    if request.path.startswith("/api/seguranca/"):
         return None
     sessao = _sessao_atual()
     if sessao is None:
@@ -196,7 +207,7 @@ def _auditar(sessao, acao, detalhe=""):
 def exigir_csrf(sessao):
     """Pedidos que alteram dados precisam do token da sessão."""
     enviado = request.headers.get("X-CSRF-Token", "")
-    if not enviado or enviado != sessao["csrf"]:
+    if not enviado or not hmac.compare_digest(enviado, sessao["csrf"]):
         return jsonify({"erro": "Sessão expirada. Recarregue a página "
                                 "e entre de novo."}), 403
     return None
@@ -315,8 +326,259 @@ def login():
     if usuario is None or not check_password_hash(usuario["senha_hash"], senha):
         banco.registrar_tentativa_login(email)
         return jsonify({"erro": "E-mail ou senha incorretos."}), 401
+    if banco.dois_fatores_ativo(usuario["id"]):
+        # Senha certa não basta: falta o código do autenticador (ou
+        # um código de recuperação). Nenhuma sessão abre ainda.
+        desafio = banco.criar_desafio_login(usuario["id"])
+        return jsonify({
+            "dois_fatores_necessario": True,
+            "desafio": desafio,
+            "mensagem": "Senha conferida. Agora informe o código de "
+                        "6 dígitos do seu aplicativo autenticador — "
+                        "ou um código de recuperação.",
+        })
     banco.limpar_tentativas_login(email)
     return _resposta_com_sessao(_dados_usuario(usuario), usuario["id"])
+
+
+def _conferir_codigo_dois_fatores(usuario_id, codigo):
+    """Confere código do autenticador ou de recuperação.
+
+    Devolve ("autenticador", None), ("recuperacao", restantes) ou
+    (None, None). Código do autenticador já usado não vale de novo;
+    código de recuperação é consumido na conferência.
+    """
+    if not isinstance(codigo, str) or not codigo.strip():
+        return None, None
+    dados = banco.dados_dois_fatores(usuario_id, somente_ativo=True)
+    if dados is None:
+        return None, None
+    segredo = seguranca.ler_segredo(dados["segredo_guardado"])
+    if segredo:
+        contador = seguranca.conferir_codigo(segredo, codigo)
+        if contador is not None:
+            if banco.registrar_contador_totp(usuario_id, contador):
+                return "autenticador", None
+            return None, None
+    restantes = banco.usar_codigo_recuperacao(
+        usuario_id, seguranca.hash_codigo_recuperacao(codigo))
+    if restantes is not None:
+        return "recuperacao", restantes
+    return None, None
+
+
+@app.post("/api/login/dois-fatores")
+def login_dois_fatores():
+    """Segunda etapa do login: código do autenticador ou recuperação."""
+    dados = request.get_json(silent=True) or {}
+    desafio = dados.get("desafio")
+    codigo = dados.get("codigo")
+    usuario = banco.buscar_desafio_login(desafio)
+    if usuario is None:
+        return jsonify({"erro": "Esse pedido de entrada expirou. "
+                                "Entre de novo com e-mail e senha.",
+                        "codigo": "desafio_expirado"}), 401
+    if banco.login_bloqueado(usuario["email"]):
+        banco.concluir_desafio_login(desafio)
+        return jsonify({"erro": "Muitas tentativas seguidas. Aguarde "
+                                "alguns minutos e tente de novo."}), 429
+    tipo, restantes = _conferir_codigo_dois_fatores(usuario["id"], codigo)
+    if tipo is None:
+        banco.registrar_tentativa_login(usuario["email"])
+        tentativas = banco.registrar_falha_desafio(desafio)
+        if tentativas >= banco.MAX_TENTATIVAS_DESAFIO:
+            return jsonify({"erro": "Código incorreto várias vezes. "
+                                    "Entre de novo com e-mail e senha.",
+                            "codigo": "desafio_expirado"}), 401
+        return jsonify({"erro": "Código incorreto. Confira o código "
+                                "atual do aplicativo autenticador ou "
+                                "use um código de recuperação."}), 401
+    banco.concluir_desafio_login(desafio)
+    banco.limpar_tentativas_login(usuario["email"])
+    resposta_dados = _dados_usuario(usuario)
+    if tipo == "recuperacao":
+        resposta_dados["aviso"] = (
+            "Você entrou com um código de recuperação, que não vale "
+            f"mais. Restam {restantes}. Gere códigos novos no painel "
+            "de segurança quando puder.")
+        try:
+            banco.registrar_auditoria(
+                usuario["empresa_id"], usuario["id"], usuario["nome"],
+                "codigo_recuperacao_usado",
+                f"restam {restantes}")
+        except Exception:
+            logger.exception("Falha ao registrar auditoria (recuperação)")
+    return _resposta_com_sessao(resposta_dados, usuario["id"])
+
+
+# ---------- Segurança da conta (verificação em duas etapas) ----------
+
+def _exigir_dono_com_senha(sessao, dados):
+    """Dono + senha atual conferida, para mexer na própria segurança."""
+    erro_papel = exigir_papel(sessao, "dono")
+    if erro_papel:
+        return erro_papel
+    senha = dados.get("senha")
+    usuario = banco.buscar_usuario_por_email(sessao["email"])
+    if (usuario is None or not isinstance(senha, str) or not senha
+            or not check_password_hash(usuario["senha_hash"], senha)):
+        return jsonify({"erro": "Confira a sua senha atual para "
+                                "continuar."}), 401
+    return None
+
+
+@app.get("/api/seguranca/dois-fatores")
+def seguranca_estado():
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    estado = banco.estado_dois_fatores(sessao["usuario_id"])
+    return jsonify({
+        **estado,
+        "sou_dono": sessao["papel"] == "dono",
+        "sessao_inatividade_minutos":
+            banco.minutos_inatividade_sessao(),
+    })
+
+
+@app.post("/api/seguranca/dois-fatores/iniciar")
+def seguranca_iniciar():
+    """Gera o segredo pendente para cadastrar no autenticador."""
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    dados = request.get_json(silent=True) or {}
+    erro_senha = _exigir_dono_com_senha(sessao, dados)
+    if erro_senha:
+        return erro_senha
+    segredo = seguranca.gerar_segredo()
+    if not banco.iniciar_dois_fatores(
+            sessao["usuario_id"], seguranca.guardar_segredo(segredo)):
+        return jsonify({"erro": "A verificação em duas etapas já "
+                                "está ativa. Para trocar de aparelho, "
+                                "desative e ative de novo."}), 409
+    return jsonify({
+        "segredo": seguranca.segredo_formatado(segredo),
+        "endereco_autenticador": seguranca.endereco_autenticador(
+            segredo, sessao["email"]),
+        "mensagem": "Cadastre a chave no seu aplicativo autenticador "
+                    "(Google Authenticator, Microsoft Authenticator "
+                    "ou similar) e confirme com o código de 6 "
+                    "dígitos que ele mostrar. A chave aparece só "
+                    "agora — não compartilhe com ninguém.",
+    })
+
+
+@app.post("/api/seguranca/dois-fatores/confirmar")
+def seguranca_confirmar():
+    """Confirma o código do autenticador e ativa a verificação."""
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    erro_papel = exigir_papel(sessao, "dono")
+    if erro_papel:
+        return erro_papel
+    dados = request.get_json(silent=True) or {}
+    pendente = banco.dados_dois_fatores(sessao["usuario_id"])
+    if pendente is None or pendente["ativo"]:
+        return jsonify({"erro": "Nenhuma ativação em andamento. "
+                                "Comece de novo pelo botão de ativar."}), 409
+    segredo = seguranca.ler_segredo(pendente["segredo_guardado"])
+    contador = (seguranca.conferir_codigo(segredo, dados.get("codigo"))
+                if segredo else None)
+    if contador is None:
+        return jsonify({"erro": "Código incorreto. Confira o código "
+                                "atual do aplicativo e tente de novo."}), 401
+    codigos = seguranca.gerar_codigos_recuperacao()
+    if not banco.confirmar_dois_fatores(
+            sessao["usuario_id"], contador,
+            [seguranca.hash_codigo_recuperacao(c) for c in codigos]):
+        return jsonify({"erro": "Nenhuma ativação em andamento. "
+                                "Comece de novo pelo botão de ativar."}), 409
+    banco.encerrar_outras_sessoes(
+        sessao["usuario_id"], request.cookies.get(COOKIE_SESSAO, ""))
+    _auditar(sessao, "dois_fatores_ativado")
+    return jsonify({
+        "ok": True,
+        "codigos_recuperacao": codigos,
+        "mensagem": "Verificação em duas etapas ativada. Guarde os "
+                    "códigos de recuperação num lugar seguro: cada um "
+                    "vale uma única vez, para entrar se perder o "
+                    "celular. Eles aparecem só agora. Sessões abertas "
+                    "em outros aparelhos foram encerradas.",
+    })
+
+
+@app.post("/api/seguranca/dois-fatores/codigos-recuperacao")
+def seguranca_novos_codigos():
+    """Gera códigos de recuperação novos; os antigos deixam de valer."""
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    dados = request.get_json(silent=True) or {}
+    erro_senha = _exigir_dono_com_senha(sessao, dados)
+    if erro_senha:
+        return erro_senha
+    if not banco.dois_fatores_ativo(sessao["usuario_id"]):
+        return jsonify({"erro": "A verificação em duas etapas não "
+                                "está ativa."}), 409
+    tipo, _ = _conferir_codigo_dois_fatores(
+        sessao["usuario_id"], dados.get("codigo"))
+    if tipo is None:
+        return jsonify({"erro": "Código incorreto. Informe o código "
+                                "atual do aplicativo autenticador."}), 401
+    codigos = seguranca.gerar_codigos_recuperacao()
+    banco.substituir_codigos_recuperacao(
+        sessao["usuario_id"],
+        [seguranca.hash_codigo_recuperacao(c) for c in codigos])
+    _auditar(sessao, "codigos_recuperacao_gerados")
+    return jsonify({
+        "ok": True,
+        "codigos_recuperacao": codigos,
+        "mensagem": "Códigos novos gerados; os antigos não valem "
+                    "mais. Guarde estes num lugar seguro — eles "
+                    "aparecem só agora.",
+    })
+
+
+@app.post("/api/seguranca/dois-fatores/desativar")
+def seguranca_desativar():
+    """Desativa a verificação: pede senha atual e um código válido."""
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    dados = request.get_json(silent=True) or {}
+    erro_senha = _exigir_dono_com_senha(sessao, dados)
+    if erro_senha:
+        return erro_senha
+    if not banco.dois_fatores_ativo(sessao["usuario_id"]):
+        return jsonify({"erro": "A verificação em duas etapas não "
+                                "está ativa."}), 409
+    tipo, _ = _conferir_codigo_dois_fatores(
+        sessao["usuario_id"], dados.get("codigo"))
+    if tipo is None:
+        return jsonify({"erro": "Código incorreto. Informe o código "
+                                "atual do aplicativo autenticador ou "
+                                "um código de recuperação."}), 401
+    banco.desativar_dois_fatores(sessao["usuario_id"])
+    banco.encerrar_outras_sessoes(
+        sessao["usuario_id"], request.cookies.get(COOKIE_SESSAO, ""))
+    _auditar(sessao, "dois_fatores_desativado")
+    return jsonify({"ok": True, "mensagem":
+                    "Verificação em duas etapas desativada. Sessões "
+                    "abertas em outros aparelhos foram encerradas."})
 
 
 @app.post("/api/sair")
@@ -347,6 +609,12 @@ def eu():
                         sessao.get("empresa_plano")),
                     "assinatura": assinaturas.resumo_assinatura(
                         sessao["empresa_id"])},
+        "seguranca": {
+            "dois_fatores_ativo": banco.dois_fatores_ativo(
+                sessao["usuario_id"]),
+            "sessao_inatividade_minutos":
+                banco.minutos_inatividade_sessao(),
+        },
         "csrf": sessao["csrf"],
     })
 

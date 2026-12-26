@@ -44,6 +44,13 @@ por módulos sem reconstruir a base.
 - **Recuperação de senha por e-mail**: link de uso único válido por
   1 hora, resposta sempre igual exista o e-mail ou não, sessões
   antigas encerradas ao trocar a senha
+- **Verificação em duas etapas para o dono**: código de aplicativo
+  autenticador (padrão TOTP, sem custo) além da senha, com códigos
+  de recuperação de uso único para quando perder o celular; ativar
+  ou desativar encerra as sessões de outros aparelhos
+- **Sessão que expira por inatividade**: depois de 60 minutos sem
+  uso (ajustável), pede login de novo, mesmo dentro do prazo
+  máximo de 7 dias
 - **Exportação em Excel e apresentação (slides)**, além do PDF:
   Excel com abas de resumo, dados dos gráficos e detalhes (números de
   verdade); slides de reunião com capa, indicadores, comparação,
@@ -214,6 +221,7 @@ aurimetrics/
 │   ├── assinaturas.py    # assinatura: teste, pausa suave e pagamento desacoplado
 │   ├── relatorio.py      # geração do relatório em PDF para reunião
 │   ├── exportacao.py     # exportação em Excel (.xlsx) e slides (.pptx)
+│   ├── seguranca.py      # verificação em duas etapas (TOTP e recuperação)
 │   ├── email_envio.py    # envio de e-mail desacoplado (SMTP por ambiente)
 │   ├── google_sheets.py  # importação do Google Sheets (link/OAuth)
 │   └── agendador.py      # relatório agendado por e-mail (processo/cron)
@@ -235,7 +243,8 @@ aurimetrics/
 │   ├── test_metas_unidades_google_auditoria_analises.py
 │   ├── test_saude_simulador_contabilidade.py
 │   ├── test_planos.py
-│   └── test_assinatura_lancamento.py
+│   ├── test_assinatura_lancamento.py
+│   └── test_seguranca_dois_fatores.py
 ├── Dockerfile            # imagem do backend
 ├── nginx/default.conf    # frontend + proxy /api para o backend
 ├── docker-compose.yml    # backend + frontend juntos
@@ -259,7 +268,13 @@ servidor e, no futuro, processar planilhas em fila sem mudar a lógica.
 | `/api/assinatura/checkout` | POST | Dono começa a assinatura paga (503 claro enquanto a cobrança não estiver ligada) |
 | `/api/pagamentos/webhook` | POST | Aviso assinado da plataforma de pagamento (aprovado/falhou/cancelou) |
 | `/api/cadastro` | POST | Cria a empresa e o primeiro usuário e abre a sessão |
-| `/api/login` | POST | Entra com e-mail e senha |
+| `/api/login` | POST | Entra com e-mail e senha (se o dono ativou a verificação em duas etapas, devolve o desafio da segunda etapa, sem abrir sessão) |
+| `/api/login/dois-fatores` | POST | Segunda etapa do login: código do autenticador ou de recuperação |
+| `/api/seguranca/dois-fatores` | GET | Estado da verificação em duas etapas do usuário |
+| `/api/seguranca/dois-fatores/iniciar` | POST | Dono, com a senha atual: gera a chave para cadastrar no autenticador |
+| `/api/seguranca/dois-fatores/confirmar` | POST | Dono confirma o código, ativa e recebe os códigos de recuperação (uma única vez) |
+| `/api/seguranca/dois-fatores/codigos-recuperacao` | POST | Dono gera códigos de recuperação novos (os antigos morrem) |
+| `/api/seguranca/dois-fatores/desativar` | POST | Dono desativa, com senha atual e código válido |
 | `/api/sair` | POST | Encerra a sessão |
 | `/api/eu` | GET | Empresa e usuário da sessão atual |
 | `/api/processar` | POST | Recebe `planilha` (arquivo) e `modelo` (texto), devolve o dashboard e salva no histórico da empresa |
@@ -405,7 +420,25 @@ guardado cifrado no banco.
   tentativas de login repetidas são bloqueadas por alguns minutos
 - Sessão com token aleatório em cookie `HttpOnly` + `SameSite=Lax`; o banco
   guarda só o resumo (hash) do token, nunca o token em si. Em produção com
-  HTTPS, defina `COOKIE_SEGURO=1`
+  HTTPS, defina `COOKIE_SEGURO=1`. A sessão expira por inatividade
+  (60 minutos sem uso por padrão, ajustável em
+  `AURIMETRICS_SESSAO_INATIVIDADE_MINUTOS`; 0 desliga no uso local),
+  além do prazo máximo de 7 dias
+- **Verificação em duas etapas do dono** (`backend/seguranca.py`, padrão
+  TOTP/RFC 6238 só com a biblioteca padrão): senha certa não abre a
+  conta sem o código de 6 dígitos do aplicativo autenticador ou um
+  código de recuperação. O desafio pós-senha dura 5 minutos e aceita
+  poucas tentativas; código do autenticador já usado não vale de novo
+  (trava de replay) e código de recuperação é de uso único, guardado
+  só como hash. Ativar, desativar e gerar códigos novos pedem a senha
+  atual (e um código válido, quando já ativa) e ficam na auditoria;
+  ativar/desativar encerra as sessões de outros aparelhos. O segredo
+  do autenticador é guardado cifrado quando há chave no ambiente
+  (`AURIMETRICS_CHAVE_2FA`, ou `SECRET_KEY`): defina a chave **antes**
+  de ativar em produção e não a troque depois, senão os códigos param
+  de conferir (a saída passa a ser um código de recuperação). Sem
+  chave (uso local), o segredo fica legível no banco — por isso a
+  chave é obrigatória na prática em produção
 - Isolamento entre empresas em todas as consultas (histórico, alertas,
   equipe, metas, unidades, auditoria e carteira de clientes da
   contabilidade terceirizada): dado de outra empresa responde

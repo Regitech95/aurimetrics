@@ -71,6 +71,20 @@
         <button id="btn-esqueci" class="btn-link" type="button">Esqueci minha senha</button>
         <p id="mensagem-acesso" class="mensagem" role="status" aria-live="polite"></p>
       </form>
+      <form id="form-dois-fatores" hidden>
+        <p class="acesso-ajuda">Senha conferida. Agora informe o código
+           de 6 dígitos do seu aplicativo autenticador — ou um código
+           de recuperação, se estiver sem o celular.</p>
+        <div class="campo">
+          <label for="codigo-dois-fatores">Código de verificação</label>
+          <input id="codigo-dois-fatores" type="text"
+                 autocomplete="one-time-code" inputmode="numeric"
+                 maxlength="20" placeholder="Ex.: 123456">
+        </div>
+        <button id="btn-dois-fatores" class="btn btn-principal" type="submit">Confirmar e entrar</button>
+        <button id="btn-dois-fatores-voltar" class="btn-link" type="button">Voltar</button>
+        <p id="mensagem-dois-fatores" class="mensagem" role="status" aria-live="polite"></p>
+      </form>
       <form id="form-token" hidden>
         <p class="acesso-ajuda" id="token-ajuda"></p>
         <div class="campo" id="campo-token-nome" hidden>
@@ -238,6 +252,47 @@
         <button class="btn btn-principal" type="submit">Enviar convite</button>
       </form>
       <p id="mensagem-equipe" class="mensagem" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="painel" id="painel-seguranca" aria-labelledby="titulo-seguranca" hidden>
+      <h2 id="titulo-seguranca">Segurança da conta</h2>
+      <p class="acesso-ajuda" id="seguranca-estado"></p>
+      <p class="acesso-ajuda">Com a verificação em duas etapas, entrar
+         pede a senha <strong>e</strong> o código do seu aplicativo
+         autenticador. Se perder o celular, os códigos de recuperação
+         (cada um vale uma vez) deixam você entrar. A sessão também
+         expira depois de um tempo sem uso, pedindo login de novo.</p>
+      <div class="campo">
+        <label for="seguranca-senha">Sua senha atual</label>
+        <input id="seguranca-senha" type="password"
+               autocomplete="current-password">
+      </div>
+      <div class="campo" id="campo-seguranca-codigo" hidden>
+        <label for="seguranca-codigo">Código do autenticador (ou de recuperação)</label>
+        <input id="seguranca-codigo" type="text"
+               autocomplete="one-time-code" inputmode="numeric"
+               maxlength="20" placeholder="Ex.: 123456">
+      </div>
+      <div id="seguranca-chave" hidden>
+        <p class="acesso-ajuda">Cadastre esta chave no aplicativo
+           autenticador (Google Authenticator, Microsoft Authenticator
+           ou similar), em "inserir chave de configuração". Ela aparece
+           só agora — não compartilhe com ninguém:</p>
+        <p class="segredo-dois-fatores" id="seguranca-segredo"></p>
+      </div>
+      <div class="acoes">
+        <button id="btn-seguranca-iniciar" class="btn btn-principal" type="button">Ativar verificação em duas etapas</button>
+        <button id="btn-seguranca-confirmar" class="btn btn-principal" type="button" hidden>Confirmar código e ativar</button>
+        <button id="btn-seguranca-codigos" class="btn btn-secundario" type="button" hidden>Gerar códigos de recuperação novos</button>
+        <button id="btn-seguranca-desativar" class="btn btn-secundario" type="button" hidden>Desativar verificação</button>
+      </div>
+      <div id="seguranca-codigos-caixa" hidden>
+        <p class="acesso-ajuda"><strong>Guarde estes códigos num lugar
+           seguro</strong> (impresso ou num cofre de senhas). Cada um
+           vale uma única vez e eles aparecem só agora:</p>
+        <pre class="codigos-recuperacao" id="seguranca-codigos"></pre>
+      </div>
+      <p id="mensagem-seguranca" class="mensagem" role="status" aria-live="polite"></p>
     </section>
 
     <section class="painel" id="painel-agendamento" aria-labelledby="titulo-agendamento">

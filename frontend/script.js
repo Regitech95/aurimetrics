@@ -70,6 +70,7 @@ let ultimoResultado = null;
 let tokenCsrf = "";
 let modoAcesso = "entrar";
 let planoAtual = null;
+let desafioDoisFatores = "";
 
 function cabecalhosCsrf(extra = {}) {
   return { ...extra, "X-CSRF-Token": tokenCsrf };
@@ -700,6 +701,8 @@ function mostrarAreaEmpresa(dados) {
   carregarModelos();
   carregarHistorico();
   carregarAlertas();
+  el("painel-seguranca").hidden = meuPapel !== "dono";
+  if (meuPapel === "dono") carregarSeguranca();
   carregarEquipe();
   carregarAgendamento();
   carregarMetas();
@@ -822,8 +825,10 @@ async function trocarPlano(planoId) {
 
 function mostrarTelaAcesso() {
   tokenCsrf = "";
+  desafioDoisFatores = "";
   el("painel-acesso").hidden = false;
   el("form-acesso").hidden = false;
+  el("form-dois-fatores").hidden = true;
   el("form-token").hidden = true;
   document.querySelector(".acesso-abas").hidden = false;
   el("area-empresa").hidden = true;
@@ -858,6 +863,16 @@ async function enviarAcesso(evento) {
       return;
     }
     el("acesso-senha").value = "";
+    if (dados.dois_fatores_necessario) {
+      desafioDoisFatores = dados.desafio || "";
+      el("form-acesso").hidden = true;
+      document.querySelector(".acesso-abas").hidden = true;
+      el("form-dois-fatores").hidden = false;
+      el("codigo-dois-fatores").value = "";
+      el("mensagem-dois-fatores").textContent = dados.mensagem || "";
+      el("codigo-dois-fatores").focus();
+      return;
+    }
     mostrarAreaEmpresa(dados);
   } catch (erro) {
     marcarStatusServidor(false);
@@ -899,6 +914,164 @@ async function verificarSessao() {
   carregarModelos();
 }
 
+async function enviarDoisFatores(evento) {
+  evento.preventDefault();
+  const botao = el("btn-dois-fatores");
+  botao.disabled = true;
+  const mensagem = el("mensagem-dois-fatores");
+  mensagem.textContent = "Conferindo o código...";
+  mensagem.className = "mensagem carregando";
+  try {
+    const resposta = await chamarApi("/api/login/dois-fatores", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        desafio: desafioDoisFatores,
+        codigo: el("codigo-dois-fatores").value.trim(),
+      }),
+    }, 30000);
+    const dados = await resposta.json().catch(() => ({}));
+    if (!resposta.ok) {
+      mensagem.textContent = dados.erro || "Código incorreto.";
+      mensagem.className = "mensagem erro";
+      if (dados.codigo === "desafio_expirado") mostrarTelaAcesso();
+      return;
+    }
+    desafioDoisFatores = "";
+    el("codigo-dois-fatores").value = "";
+    mostrarAreaEmpresa(dados);
+    if (dados.aviso) mostrarMensagem(dados.aviso, "erro");
+  } catch (erro) {
+    mensagem.textContent = mensagemFalhaServidor(erro, "entrar");
+    mensagem.className = "mensagem erro";
+  } finally {
+    botao.disabled = false;
+  }
+}
+
+// ---------- Segurança da conta (duas etapas, só o dono) ----------
+
+function mensagemSeguranca(texto, tipo = "") {
+  const mensagem = el("mensagem-seguranca");
+  mensagem.textContent = texto;
+  mensagem.className = "mensagem " + tipo;
+}
+
+function mostrarCodigosRecuperacao(codigos) {
+  el("seguranca-codigos").textContent = (codigos || []).join("\n");
+  el("seguranca-codigos-caixa").hidden = !(codigos || []).length;
+}
+
+async function carregarSeguranca() {
+  try {
+    const resposta = await chamarApi(
+      "/api/seguranca/dois-fatores", {}, 15000);
+    if (!resposta.ok) return;
+    const dados = await resposta.json();
+    const minutos = dados.sessao_inatividade_minutos;
+    el("seguranca-estado").textContent = dados.ativo
+      ? `Verificação em duas etapas ativa. Códigos de recuperação ` +
+        `restantes: ${dados.codigos_recuperacao_restantes}.` +
+        (minutos ? ` A sessão expira após ${minutos} minutos sem uso.` : "")
+      : "Verificação em duas etapas ainda não ativada." +
+        (minutos ? ` A sessão expira após ${minutos} minutos sem uso.` : "");
+    el("btn-seguranca-iniciar").hidden = dados.ativo;
+    el("btn-seguranca-confirmar").hidden = true;
+    el("btn-seguranca-codigos").hidden = !dados.ativo;
+    el("btn-seguranca-desativar").hidden = !dados.ativo;
+    el("campo-seguranca-codigo").hidden = !dados.ativo;
+    if (!dados.ativo) el("seguranca-chave").hidden = true;
+  } catch (erro) { /* painel é reforço; não trava o restante */ }
+}
+
+async function chamarSeguranca(rota, corpo, acao) {
+  mensagemSeguranca("Um momento...", "carregando");
+  try {
+    const resposta = await chamarApi(rota, {
+      method: "POST",
+      headers: cabecalhosCsrf({ "Content-Type": "application/json" }),
+      body: JSON.stringify(corpo),
+    }, 30000);
+    const dados = await resposta.json().catch(() => ({}));
+    if (!resposta.ok) {
+      mensagemSeguranca(dados.erro || `Não foi possível ${acao}.`, "erro");
+      return null;
+    }
+    return dados;
+  } catch (erro) {
+    mensagemSeguranca(mensagemFalhaServidor(erro, acao), "erro");
+    return null;
+  }
+}
+
+async function iniciarDoisFatores() {
+  const dados = await chamarSeguranca(
+    "/api/seguranca/dois-fatores/iniciar",
+    { senha: el("seguranca-senha").value }, "iniciar a ativação");
+  if (!dados) return;
+  el("seguranca-segredo").textContent = dados.segredo;
+  el("seguranca-chave").hidden = false;
+  el("campo-seguranca-codigo").hidden = false;
+  el("btn-seguranca-confirmar").hidden = false;
+  el("btn-seguranca-iniciar").hidden = true;
+  mensagemSeguranca(dados.mensagem || "");
+  el("seguranca-codigo").focus();
+}
+
+async function confirmarDoisFatores() {
+  const dados = await chamarSeguranca(
+    "/api/seguranca/dois-fatores/confirmar",
+    { codigo: el("seguranca-codigo").value.trim() }, "ativar");
+  if (!dados) return;
+  el("seguranca-senha").value = "";
+  el("seguranca-codigo").value = "";
+  el("seguranca-chave").hidden = true;
+  mostrarCodigosRecuperacao(dados.codigos_recuperacao);
+  mensagemSeguranca(dados.mensagem || "Ativada.", "sucesso");
+  carregarSeguranca();
+}
+
+async function gerarCodigosRecuperacao() {
+  const dados = await chamarSeguranca(
+    "/api/seguranca/dois-fatores/codigos-recuperacao",
+    { senha: el("seguranca-senha").value,
+      codigo: el("seguranca-codigo").value.trim() },
+    "gerar códigos novos");
+  if (!dados) return;
+  el("seguranca-senha").value = "";
+  el("seguranca-codigo").value = "";
+  mostrarCodigosRecuperacao(dados.codigos_recuperacao);
+  mensagemSeguranca(dados.mensagem || "Códigos gerados.", "sucesso");
+  carregarSeguranca();
+}
+
+async function desativarDoisFatores() {
+  const dados = await chamarSeguranca(
+    "/api/seguranca/dois-fatores/desativar",
+    { senha: el("seguranca-senha").value,
+      codigo: el("seguranca-codigo").value.trim() }, "desativar");
+  if (!dados) return;
+  el("seguranca-senha").value = "";
+  el("seguranca-codigo").value = "";
+  mostrarCodigosRecuperacao([]);
+  mensagemSeguranca(dados.mensagem || "Desativada.", "sucesso");
+  carregarSeguranca();
+}
+
+function configurarSeguranca() {
+  el("form-dois-fatores").addEventListener("submit", enviarDoisFatores);
+  el("btn-dois-fatores-voltar").addEventListener(
+    "click", mostrarTelaAcesso);
+  el("btn-seguranca-iniciar").addEventListener(
+    "click", iniciarDoisFatores);
+  el("btn-seguranca-confirmar").addEventListener(
+    "click", confirmarDoisFatores);
+  el("btn-seguranca-codigos").addEventListener(
+    "click", gerarCodigosRecuperacao);
+  el("btn-seguranca-desativar").addEventListener(
+    "click", desativarDoisFatores);
+}
+
 function configurarAcesso() {
   el("aba-entrar").addEventListener("click", () => trocarModoAcesso("entrar"));
   el("aba-criar").addEventListener("click", () => trocarModoAcesso("criar"));
@@ -908,6 +1081,7 @@ function configurarAcesso() {
 
 configurarEnvio();
 configurarAcesso();
+configurarSeguranca();
 configurarEquipeAgendamento();
 configurarMetasUnidadesTv();
 const planoDaUrl = new URLSearchParams(window.location.search).get("plano");

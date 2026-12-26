@@ -344,3 +344,17 @@ tbody tr:hover { background: rgba(77, 178, 255, 0.06); }
 #lista-planos .modelo { cursor: default; }
 #lista-planos .modelo:hover { transform: none; }
 #lista-planos .modelo .btn { margin-top: 12px; }
+
+/* Segurança da conta: chave do autenticador e códigos de recuperação */
+.segredo-dois-fatores {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 1.05rem; letter-spacing: 0.08em; word-break: break-all;
+  background: rgba(77, 178, 255, 0.08); border: 1px solid var(--ceu);
+  border-radius: 10px; padding: 12px 16px; margin-bottom: 14px;
+}
+.codigos-recuperacao {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 1rem; line-height: 1.7; white-space: pre-wrap;
+  background: rgba(242, 182, 60, 0.08); border: 1px solid var(--dourado);
+  border-radius: 10px; padding: 12px 16px; margin-bottom: 14px;
+}
