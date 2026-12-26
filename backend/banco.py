@@ -143,6 +143,19 @@ def inicializar():
             );
             CREATE INDEX IF NOT EXISTS idx_auditoria_empresa
                 ON auditoria (empresa_id, criado_em DESC);
+            -- Acessos que deram certo (quem e quando), para o dono
+            -- conferir. Sem IP, aparelho ou localização: só o
+            -- necessário para reconhecer um acesso estranho.
+            CREATE TABLE IF NOT EXISTS acessos_conta (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                empresa_id INTEGER NOT NULL REFERENCES empresas(id),
+                usuario_id INTEGER REFERENCES usuarios(id),
+                usuario_nome TEXT NOT NULL DEFAULT '',
+                evento TEXT NOT NULL,
+                criado_em TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_acessos_empresa
+                ON acessos_conta (empresa_id, criado_em DESC);
             CREATE TABLE IF NOT EXISTS sessoes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 usuario_id INTEGER NOT NULL REFERENCES usuarios(id),
@@ -607,6 +620,52 @@ def encerrar_outras_sessoes(usuario_id, token_atual):
             "DELETE FROM sessoes WHERE usuario_id = ?"
             " AND token_hash <> ?",
             (usuario_id, _hash_token(token_atual or "")))
+
+
+def encerrar_todas_sessoes(usuario_id):
+    """Desconecta o usuário de todos os aparelhos, inclusive este.
+
+    Devolve quantas sessões foram encerradas.
+    """
+    with conectar() as conexao:
+        cursor = conexao.execute(
+            "DELETE FROM sessoes WHERE usuario_id = ?", (usuario_id,))
+        return cursor.rowcount
+
+
+# ---------- Registro de acessos ----------
+
+# Acesso antigo não precisa ficar para sempre: guarda 180 dias.
+ACESSOS_RETENCAO_DIAS = 180
+
+
+def registrar_acesso(empresa_id, usuario_id, usuario_nome, evento):
+    """Registra um acesso que deu certo (quem e quando).
+
+    Não guarda IP, aparelho nem localização. Registros com mais de
+    ACESSOS_RETENCAO_DIAS são apagados na mesma gravação.
+    """
+    agora = _agora()
+    with conectar() as conexao:
+        conexao.execute(
+            "INSERT INTO acessos_conta (empresa_id, usuario_id,"
+            " usuario_nome, evento, criado_em) VALUES (?, ?, ?, ?, ?)",
+            (empresa_id, usuario_id, (usuario_nome or "")[:120],
+             evento, _iso(agora)))
+        conexao.execute(
+            "DELETE FROM acessos_conta WHERE criado_em <= ?",
+            (_iso(agora - timedelta(days=ACESSOS_RETENCAO_DIAS)),))
+
+
+def listar_acessos(empresa_id, limite=100):
+    """Acessos recentes da empresa, do mais novo para o mais antigo."""
+    with conectar() as conexao:
+        linhas = conexao.execute(
+            "SELECT id, usuario_nome, evento, criado_em"
+            " FROM acessos_conta WHERE empresa_id = ?"
+            " ORDER BY criado_em DESC, id DESC LIMIT ?",
+            (empresa_id, limite)).fetchall()
+    return [dict(linha) for linha in linhas]
 
 
 # ---------- Verificação em duas etapas ----------
@@ -1683,3 +1742,117 @@ def excluir_tarefa_contabil(empresa_id, tarefa_id):
             " WHERE id = ? AND empresa_id = ?",
             (tarefa_id, empresa_id))
         return cursor.rowcount > 0
+
+
+# ---------- Exportar todos os dados da empresa ----------
+
+def exportar_dados_empresa(empresa_id):
+    """Todos os dados da empresa, para o dono baixar uma cópia.
+
+    Só colunas de negócio, sempre filtradas por empresa_id: nunca
+    saem resumo de senha, token de sessão/convite/recuperação,
+    segredo ou códigos da verificação em duas etapas, nem
+    identificador do provedor de pagamento.
+    """
+    def consultar(conexao, sql, parametros=(empresa_id,)):
+        return [dict(linha) for linha in
+                conexao.execute(sql, parametros).fetchall()]
+
+    with conectar() as conexao:
+        empresa = conexao.execute(
+            "SELECT id, nome, plano, criada_em FROM empresas"
+            " WHERE id = ?", (empresa_id,)).fetchone()
+        if empresa is None:
+            return None
+        assinatura = conexao.execute(
+            "SELECT plano, status, origem, teste_fim_em,"
+            " periodo_fim_em, desktop, criado_em, atualizado_em"
+            " FROM assinaturas WHERE empresa_id = ?",
+            (empresa_id,)).fetchone()
+        relatorios = consultar(
+            conexao,
+            "SELECT r.id, u.nome AS gerado_por, r.modelo,"
+            " r.modelo_nome, r.nome_arquivo, r.unidade,"
+            " r.linhas_processadas, r.resultado_json, r.criado_em"
+            " FROM relatorios r JOIN usuarios u ON u.id = r.usuario_id"
+            " WHERE r.empresa_id = ? ORDER BY r.criado_em, r.id")
+        for relatorio in relatorios:
+            relatorio["resultado"] = json.loads(
+                relatorio.pop("resultado_json"))
+        agendamento = obter_agendamento(empresa_id)
+        agendamento.pop("empresa_id", None)
+        dados = {
+            "empresa": dict(empresa),
+            "assinatura": dict(assinatura) if assinatura else None,
+            "usuarios": consultar(
+                conexao,
+                "SELECT id, nome, email, papel, ativo, criado_em"
+                " FROM usuarios WHERE empresa_id = ?"
+                " ORDER BY criado_em, id"),
+            "convites_pendentes": consultar(
+                conexao,
+                "SELECT email, papel, criado_em, expira_em"
+                " FROM convites WHERE empresa_id = ?"
+                " AND usado_em IS NULL AND expira_em > ?"
+                " ORDER BY criado_em",
+                (empresa_id, _iso(_agora()))),
+            "relatorios": relatorios,
+            "metas": consultar(
+                conexao,
+                "SELECT id, modelo, indicador, valor_meta, criado_em,"
+                " atualizado_em FROM metas WHERE empresa_id = ?"
+                " ORDER BY modelo, indicador"),
+            "agendamento_relatorio": agendamento,
+            "auditoria": consultar(
+                conexao,
+                "SELECT usuario_nome, acao, detalhe, criado_em"
+                " FROM auditoria WHERE empresa_id = ?"
+                " ORDER BY criado_em, id"),
+            "acessos": consultar(
+                conexao,
+                "SELECT usuario_nome, evento, criado_em"
+                " FROM acessos_conta WHERE empresa_id = ?"
+                " ORDER BY criado_em, id"),
+            "contabilidade": {
+                "clientes": consultar(
+                    conexao,
+                    "SELECT id, nome, documento, contato_email, regime,"
+                    " honorario_mensal, dia_vencimento_honorario,"
+                    " documentos_esperados, ativo, criado_em,"
+                    " atualizado_em FROM clientes_contabeis"
+                    " WHERE empresa_id = ? ORDER BY nome, id"),
+                "documentos": consultar(
+                    conexao,
+                    "SELECT id, cliente_id, competencia,"
+                    " tipo_documento, observacao, recebido_em, criado_em"
+                    " FROM documentos_clientes WHERE empresa_id = ?"
+                    " ORDER BY recebido_em, id"),
+                "obrigacoes": consultar(
+                    conexao,
+                    "SELECT id, cliente_id, titulo, tipo, competencia,"
+                    " vencimento, status, responsavel_id, concluida_em,"
+                    " criado_em, atualizado_em"
+                    " FROM obrigacoes_contabeis WHERE empresa_id = ?"
+                    " ORDER BY vencimento, id"),
+                "fechamento_itens": consultar(
+                    conexao,
+                    "SELECT cliente_id, competencia, item, concluido,"
+                    " concluido_em FROM fechamento_itens"
+                    " WHERE empresa_id = ?"
+                    " ORDER BY competencia, cliente_id, item"),
+                "honorarios": consultar(
+                    conexao,
+                    "SELECT id, cliente_id, competencia, valor,"
+                    " vencimento, pago_em, forma_pagamento, criado_em,"
+                    " atualizado_em FROM honorarios_contabeis"
+                    " WHERE empresa_id = ? ORDER BY competencia, id"),
+                "tarefas": consultar(
+                    conexao,
+                    "SELECT id, cliente_id, titulo, responsavel_id,"
+                    " prazo, prioridade, status, concluida_em,"
+                    " criado_em, atualizado_em"
+                    " FROM tarefas_contabeis WHERE empresa_id = ?"
+                    " ORDER BY prazo, id"),
+            },
+        }
+    return dados

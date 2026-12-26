@@ -9,8 +9,11 @@ invencível; o que existe é proteção em camadas e cuidado contínuo).
 - **Conexão criptografada**: o acesso pelo navegador usa conexão
   segura (HTTPS), a mesma tecnologia de banco e loja online. Ninguém
   no caminho consegue ler o que trafega.
-- **Login com senha protegida**: a senha nunca fica guardada "do
-  jeito que você digitou" — ela é transformada por uma função
+- **Senha forte obrigatória**: senha nova precisa ter pelo menos 12
+  caracteres misturando letras, números e símbolo (ou ser uma frase
+  longa). Senha comum — tipo data, time de futebol ou "senha123" —
+  é recusada na hora, com aviso. E a senha nunca fica guardada "do
+  jeito que você digitou": ela é transformada por uma função
   própria para senhas. Tentativas repetidas de adivinhar a senha são
   bloqueadas por alguns minutos.
 - **Verificação em duas etapas para o dono**: quem manda na conta
@@ -22,6 +25,19 @@ invencível; o que existe é proteção em camadas e cuidado contínuo).
 - **Sessão que expira sozinha**: se o computador ficar aberto e
   parado por um tempo (60 minutos), o Aurimetrics pede login de
   novo. Isso protege contra alguém usar a conta esquecida aberta.
+- **Desconectar todos os aparelhos**: perdeu o celular ou notou um
+  acesso estranho? Um botão no painel de segurança encerra todas as
+  sessões na hora; depois é entrar de novo com e-mail e senha.
+- **Registro de acessos**: o dono confere quem entrou na empresa e
+  quando, nos últimos 180 dias. Não guardamos endereço de internet
+  nem localização — só o necessário para reconhecer acesso estranho.
+- **Cópia de todos os dados**: o dono pode baixar, quando quiser,
+  uma cópia completa dos dados da empresa (relatórios, equipe,
+  metas, auditoria, acessos e contabilidade). Senhas e códigos de
+  segurança nunca vão nessa cópia.
+- **Privacidade e termos claros**: as páginas de política de
+  privacidade e termos de uso ficam ligadas no portal e na página
+  de planos, em linguagem simples.
 - **Cada empresa isolada**: o espaço da sua empresa é separado do de
   qualquer outra. Outra empresa não enxerga seus relatórios, seus
   funcionários nem seus clientes — para ela, é como se não existissem.

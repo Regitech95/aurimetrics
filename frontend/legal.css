@@ -1,0 +1,70 @@
+/* Aurimetrics — páginas de privacidade e termos.
+   Mesma identidade do portal: azul-marinho, dourado e azul-céu. */
+
+:root {
+  --fundo: #0a1628;
+  --fundo-painel: #10203a;
+  --borda: #23406e;
+  --texto: #eef3fb;
+  --texto-suave: #a9bcd8;
+  --dourado: #f2b63c;
+  --ceu: #4db2ff;
+  --raio: 14px;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  background: radial-gradient(1100px 500px at 80% -10%, #173a6b 0%, var(--fundo) 55%);
+  color: var(--texto);
+  line-height: 1.6;
+  min-height: 100vh;
+}
+
+.container { max-width: 860px; margin: 0 auto; padding: 0 20px; }
+
+.topo {
+  border-bottom: 1px solid var(--borda);
+  background: rgba(10, 22, 40, 0.85);
+  position: sticky; top: 0;
+}
+.topo-conteudo {
+  display: flex; align-items: center; justify-content: space-between;
+  padding-top: 14px; padding-bottom: 14px;
+}
+.marca { display: flex; align-items: center; gap: 10px; font-size: 1.35rem;
+  color: var(--texto); text-decoration: none; }
+.marca-simbolo {
+  width: 38px; height: 38px; border-radius: 10px;
+  display: grid; place-items: center;
+  background: linear-gradient(135deg, var(--ceu), #1d6fd1);
+  color: #fff; font-weight: 800;
+}
+.marca-nome strong { color: var(--dourado); }
+
+.btn {
+  display: inline-block; border: 1px solid var(--borda); border-radius: 10px;
+  padding: 9px 18px; color: var(--texto); text-decoration: none;
+  font-weight: 700;
+}
+
+main { padding: 40px 0 8px; }
+h1 { font-size: clamp(1.8rem, 4vw, 2.5rem); line-height: 1.2; }
+.atualizado { color: var(--texto-suave); margin-top: 8px; }
+.resumo {
+  background: var(--fundo-painel); border: 1px solid var(--borda);
+  border-radius: var(--raio); padding: 20px 24px; margin: 24px 0;
+}
+h2 { font-size: 1.25rem; margin: 30px 0 8px; color: var(--dourado); }
+p, li { color: var(--texto-suave); }
+p { margin-top: 8px; }
+ul { margin: 8px 0 0 20px; }
+li { margin-bottom: 6px; }
+strong { color: var(--texto); }
+a { color: var(--ceu); }
+
+.rodape {
+  border-top: 1px solid var(--borda); margin-top: 48px;
+  padding: 24px 0; color: var(--texto-suave); text-align: center;
+}

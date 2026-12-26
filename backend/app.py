@@ -15,10 +15,14 @@ Rota de módulo/modelo fora do plano responde 403 claro, sem entregar
 dado nenhum; o que já foi gerado fica guardado para quando a empresa
 voltar a um plano que inclua o recurso.
 
-Segurança: o dono pode ativar a verificação em duas etapas
-(código de aplicativo autenticador + códigos de recuperação de uso
-único, ver seguranca.py) e a sessão expira por inatividade,
-pedindo login de novo mesmo dentro do prazo máximo.
+Segurança: senha forte obrigatória (senha comum é recusada com
+aviso), o dono pode ativar a verificação em duas etapas (código de
+aplicativo autenticador + códigos de recuperação de uso único, ver
+seguranca.py), a sessão expira por inatividade, qualquer usuário
+pode desconectar todos os aparelhos, o dono confere o registro de
+acessos (quem e quando) e baixa uma cópia de todos os dados da
+empresa. Política de privacidade e termos ficam em
+frontend/privacidade/ e frontend/termos/.
 
 Assinatura: conta nova entra em teste grátis de 7 dias (cliente de
 site da Skyauri, primeiro mês grátis). Assinatura pausada deixa a
@@ -28,10 +32,14 @@ de pagamento escolhida (ver assinaturas.py); até lá, nada é cobrado.
 """
 
 import hmac
+import io
+import json
 import logging
 import os
 import re
 import sqlite3
+import zipfile
+from datetime import datetime, timezone
 
 from flask import Flask, Response, jsonify, request
 from flask_cors import CORS
@@ -70,7 +78,7 @@ CORS(app, resources={r"/api/*": {
 EXTENSOES_ACEITAS = {".xlsx", ".xls", ".csv"}
 COOKIE_SESSAO = "aurimetrics_sessao"
 EMAIL_VALIDO = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-SENHA_MINIMA = 10
+SENHA_MINIMA = seguranca.SENHA_MINIMA
 
 banco.inicializar()
 
@@ -250,6 +258,22 @@ def _texto(dados, campo, minimo, maximo):
     return valor if minimo <= len(valor) <= maximo else None
 
 
+def _erro_senha_fraca(senha, contexto=()):
+    """Resposta 400 se a senha nova for fraca/comum; None se boa."""
+    problema = seguranca.validar_senha(senha, contexto)
+    if problema:
+        return jsonify({"erro": problema}), 400
+    return None
+
+
+def _registrar_acesso(empresa_id, usuario_id, nome, evento):
+    """Registro de acesso nunca derruba o login."""
+    try:
+        banco.registrar_acesso(empresa_id, usuario_id, nome, evento)
+    except Exception:
+        logger.exception("Falha ao registrar acesso (%s)", evento)
+
+
 # ---------- Cadastro, login e saída ----------
 
 @app.post("/api/cadastro")
@@ -269,9 +293,10 @@ def cadastro():
         return jsonify({"erro": "Informe o seu nome."}), 400
     if not email or not EMAIL_VALIDO.match(email):
         return jsonify({"erro": "Informe um e-mail válido."}), 400
-    if not isinstance(senha, str) or len(senha) < SENHA_MINIMA:
-        return jsonify({"erro": f"A senha precisa ter pelo menos "
-                                f"{SENHA_MINIMA} caracteres."}), 400
+    erro_senha = _erro_senha_fraca(
+        senha, (email, nome_usuario, nome_empresa))
+    if erro_senha:
+        return erro_senha
     # Cliente de site da Skyauri entra com o primeiro mês grátis.
     # Se CODIGO_CLIENTE_SITE estiver definido no ambiente, o código
     # precisa conferir; sem código configurado, vale a marcação.
@@ -300,6 +325,7 @@ def cadastro():
         logger.exception("Falha inesperada no cadastro")
         return jsonify({"erro": "Algo deu errado no cadastro. "
                                 "Tente novamente."}), 500
+    _registrar_acesso(empresa_id, usuario_id, nome_usuario, "cadastro")
     logger.info("Nova empresa cadastrada: %s", nome_empresa)
     return _resposta_com_sessao(
         _dados_usuario({"nome": nome_usuario, "email": email,
@@ -338,6 +364,8 @@ def login():
                         "ou um código de recuperação.",
         })
     banco.limpar_tentativas_login(email)
+    _registrar_acesso(usuario["empresa_id"], usuario["id"],
+                      usuario["nome"], "login")
     return _resposta_com_sessao(_dados_usuario(usuario), usuario["id"])
 
 
@@ -408,16 +436,15 @@ def login_dois_fatores():
                 f"restam {restantes}")
         except Exception:
             logger.exception("Falha ao registrar auditoria (recuperação)")
+    _registrar_acesso(usuario["empresa_id"], usuario["id"],
+                      usuario["nome"], "login_dois_fatores")
     return _resposta_com_sessao(resposta_dados, usuario["id"])
 
 
 # ---------- Segurança da conta (verificação em duas etapas) ----------
 
-def _exigir_dono_com_senha(sessao, dados):
-    """Dono + senha atual conferida, para mexer na própria segurança."""
-    erro_papel = exigir_papel(sessao, "dono")
-    if erro_papel:
-        return erro_papel
+def _exigir_senha_atual(sessao, dados):
+    """Senha atual conferida, para mexer na própria segurança."""
     senha = dados.get("senha")
     usuario = banco.buscar_usuario_por_email(sessao["email"])
     if (usuario is None or not isinstance(senha, str) or not senha
@@ -425,6 +452,14 @@ def _exigir_dono_com_senha(sessao, dados):
         return jsonify({"erro": "Confira a sua senha atual para "
                                 "continuar."}), 401
     return None
+
+
+def _exigir_dono_com_senha(sessao, dados):
+    """Dono + senha atual conferida."""
+    erro_papel = exigir_papel(sessao, "dono")
+    if erro_papel:
+        return erro_papel
+    return _exigir_senha_atual(sessao, dados)
 
 
 @app.get("/api/seguranca/dois-fatores")
@@ -579,6 +614,110 @@ def seguranca_desativar():
     return jsonify({"ok": True, "mensagem":
                     "Verificação em duas etapas desativada. Sessões "
                     "abertas em outros aparelhos foram encerradas."})
+
+
+@app.get("/api/seguranca/acessos")
+def seguranca_acessos():
+    """Registro de acessos da empresa (quem e quando), só o dono."""
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_papel = exigir_papel(sessao, "dono")
+    if erro_papel:
+        return erro_papel
+    return jsonify({"acessos": banco.listar_acessos(
+        sessao["empresa_id"])})
+
+
+@app.post("/api/seguranca/desconectar-todos")
+def seguranca_desconectar_todos():
+    """Encerra todas as sessões do usuário, inclusive esta.
+
+    Pede a senha atual: é a saída de emergência para aparelho
+    perdido ou acesso estranho. Depois é entrar de novo.
+    """
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    dados = request.get_json(silent=True) or {}
+    erro_senha = _exigir_senha_atual(sessao, dados)
+    if erro_senha:
+        return erro_senha
+    _auditar(sessao, "desconectou_todos_aparelhos")
+    encerradas = banco.encerrar_todas_sessoes(sessao["usuario_id"])
+    resposta = jsonify({
+        "ok": True,
+        "sessoes_encerradas": encerradas,
+        "mensagem": "Todos os aparelhos foram desconectados. "
+                    "Entre de novo com e-mail e senha."})
+    resposta.delete_cookie(COOKIE_SESSAO, path="/")
+    return resposta
+
+
+@app.post("/api/seguranca/exportar-dados")
+def seguranca_exportar_dados():
+    """Baixa uma cópia de todos os dados da empresa (só o dono).
+
+    Arquivo .zip com um JSON por área. Segredos não vão: nada de
+    resumo de senha, token de sessão/convite/recuperação, segredo
+    ou códigos da verificação em duas etapas.
+    """
+    sessao, erro = exigir_login()
+    if erro:
+        return erro
+    erro_csrf = exigir_csrf(sessao)
+    if erro_csrf:
+        return erro_csrf
+    dados = request.get_json(silent=True) or {}
+    erro_senha = _exigir_dono_com_senha(sessao, dados)
+    if erro_senha:
+        return erro_senha
+    exportacao = banco.exportar_dados_empresa(sessao["empresa_id"])
+    if exportacao is None:
+        return jsonify({"erro": "Empresa não encontrada."}), 404
+    gerado_em = datetime.now(timezone.utc).isoformat()
+    contagens = {}
+    for nome, valor in exportacao.items():
+        if isinstance(valor, list):
+            contagens[nome] = len(valor)
+        elif nome == "contabilidade":
+            contagens[nome] = sum(len(v) for v in valor.values())
+        else:
+            contagens[nome] = 1
+    manifesto = (
+        "Cópia dos dados da sua empresa no Aurimetrics\n"
+        f"Gerada em: {gerado_em}\n"
+        f"Empresa: {exportacao['empresa']['nome']}\n\n"
+        "Um arquivo JSON por área: empresa, assinatura, usuários, "
+        "convites pendentes, relatórios (resultado calculado; a "
+        "planilha original não é guardada), metas, agendamento, "
+        "auditoria, acessos e contabilidade terceirizada.\n\n"
+        "Por segurança, esta cópia NÃO contém senhas, resumos de "
+        "senha, tokens de sessão/convite/recuperação, nem o segredo "
+        "ou os códigos da verificação em duas etapas.\n\n"
+        "Guarde este arquivo num lugar seguro: ele tem os dados da "
+        "empresa reunidos.\n"
+    )
+    memoria = io.BytesIO()
+    with zipfile.ZipFile(memoria, "w", zipfile.ZIP_DEFLATED) as pacote:
+        pacote.writestr("LEIA-ME.txt", manifesto)
+        pacote.writestr("manifesto.json", json.dumps(
+            {"gerado_em": gerado_em, "empresa": exportacao["empresa"],
+             "quantidades": contagens},
+            ensure_ascii=False, indent=2))
+        for nome, valor in exportacao.items():
+            pacote.writestr(
+                f"{nome}.json",
+                json.dumps(valor, ensure_ascii=False, indent=2))
+    _auditar(sessao, "dados_exportados",
+             f"{contagens.get('relatorios', 0)} relatórios")
+    return Response(memoria.getvalue(), mimetype="application/zip",
+                    headers={"Content-Disposition":
+                             "attachment; filename="
+                             "aurimetrics-dados-da-empresa.zip"})
 
 
 @app.post("/api/sair")
@@ -985,9 +1124,9 @@ def aceitar_convite():
         return jsonify({"erro": "Link de convite inválido."}), 400
     if not nome:
         return jsonify({"erro": "Informe o seu nome."}), 400
-    if not isinstance(senha, str) or len(senha) < SENHA_MINIMA:
-        return jsonify({"erro": f"A senha precisa ter pelo menos "
-                                f"{SENHA_MINIMA} caracteres."}), 400
+    erro_senha = _erro_senha_fraca(senha, (nome,))
+    if erro_senha:
+        return erro_senha
     try:
         aceito = banco.aceitar_convite(
             token, nome, generate_password_hash(senha, method="scrypt"))
@@ -1007,6 +1146,7 @@ def aceitar_convite():
                                   "convite_aceito", f"{email} · papel {papel}")
     except Exception:
         logger.exception("Falha ao registrar auditoria (convite aceito)")
+    _registrar_acesso(empresa_id, usuario_id, nome, "convite_aceito")
     return _resposta_com_sessao(
         _dados_usuario({"nome": nome, "email": email, "papel": papel,
                         "empresa_nome": empresa_nome,
@@ -1094,9 +1234,9 @@ def redefinir_senha():
     if not isinstance(token, str) or not token:
         return jsonify({"erro": "Link inválido. Peça um novo link de "
                                 "recuperação."}), 400
-    if not isinstance(senha, str) or len(senha) < SENHA_MINIMA:
-        return jsonify({"erro": f"A senha precisa ter pelo menos "
-                                f"{SENHA_MINIMA} caracteres."}), 400
+    erro_senha = _erro_senha_fraca(senha)
+    if erro_senha:
+        return erro_senha
     concluida = banco.concluir_recuperacao(
         token, generate_password_hash(senha, method="scrypt"))
     if not concluida:

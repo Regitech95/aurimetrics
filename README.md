@@ -51,6 +51,24 @@ por módulos sem reconstruir a base.
 - **Sessão que expira por inatividade**: depois de 60 minutos sem
   uso (ajustável), pede login de novo, mesmo dentro do prazo
   máximo de 7 dias
+- **Senha forte obrigatória**: pelo menos 12 caracteres misturando
+  três tipos (minúscula, maiúscula, número, símbolo) ou frase longa
+  com espaços; senha comum, sequência óbvia ou contendo
+  e-mail/nome/empresa é recusada com aviso no cadastro, no convite
+  e na redefinição
+- **Desconectar todos os aparelhos**: botão no painel de segurança
+  (com a senha atual) encerra todas as sessões do usuário,
+  inclusive a atual
+- **Registro de acessos**: o dono vê quem entrou na empresa e
+  quando (cadastro, login, login com duas etapas, convite aceito),
+  guardado por 180 dias, sem IP nem localização
+- **Exportar todos os dados da empresa**: o dono baixa, com a senha
+  atual, um .zip com um JSON por área (empresa, assinatura,
+  usuários, convites pendentes, relatórios, metas, agendamento,
+  auditoria, acessos e contabilidade); segredos nunca vão na cópia
+- **Privacidade e termos**: páginas claras em `frontend/privacidade/`
+  e `frontend/termos/`, ligadas no portal, no cadastro e na página
+  de vendas
 - **Exportação em Excel e apresentação (slides)**, além do PDF:
   Excel com abas de resumo, dados dos gráficos e detalhes (números de
   verdade); slides de reunião com capa, indicadores, comparação,
@@ -221,7 +239,7 @@ aurimetrics/
 │   ├── assinaturas.py    # assinatura: teste, pausa suave e pagamento desacoplado
 │   ├── relatorio.py      # geração do relatório em PDF para reunião
 │   ├── exportacao.py     # exportação em Excel (.xlsx) e slides (.pptx)
-│   ├── seguranca.py      # verificação em duas etapas (TOTP e recuperação)
+│   ├── seguranca.py      # senha forte + verificação em duas etapas (TOTP)
 │   ├── email_envio.py    # envio de e-mail desacoplado (SMTP por ambiente)
 │   ├── google_sheets.py  # importação do Google Sheets (link/OAuth)
 │   └── agendador.py      # relatório agendado por e-mail (processo/cron)
@@ -229,7 +247,10 @@ aurimetrics/
 │   ├── index.html        # página do portal
 │   ├── estilo.css        # identidade visual
 │   ├── script.js         # upload, chamada à API e gráficos (Chart.js)
-│   └── vendas/           # página de vendas estática (planos e preços)
+│   ├── vendas/           # página de vendas estática (planos e preços)
+│   ├── privacidade/      # política de privacidade
+│   ├── termos/           # termos de uso
+│   └── legal.css         # estilo das páginas legais
 ├── desktop/
 │   ├── aurimetrics_desktop.py  # modo local no PC da empresa (127.0.0.1)
 │   ├── aurimetrics.spec        # empacotamento PyInstaller (sem assinatura)
@@ -275,6 +296,9 @@ servidor e, no futuro, processar planilhas em fila sem mudar a lógica.
 | `/api/seguranca/dois-fatores/confirmar` | POST | Dono confirma o código, ativa e recebe os códigos de recuperação (uma única vez) |
 | `/api/seguranca/dois-fatores/codigos-recuperacao` | POST | Dono gera códigos de recuperação novos (os antigos morrem) |
 | `/api/seguranca/dois-fatores/desativar` | POST | Dono desativa, com senha atual e código válido |
+| `/api/seguranca/acessos` | GET | Registro de acessos da empresa: quem entrou e quando (só o dono) |
+| `/api/seguranca/desconectar-todos` | POST | Com a senha atual, encerra todas as sessões do usuário, inclusive esta |
+| `/api/seguranca/exportar-dados` | POST | Dono, com a senha atual: baixa .zip com todos os dados da empresa (sem segredos) |
 | `/api/sair` | POST | Encerra a sessão |
 | `/api/eu` | GET | Empresa e usuário da sessão atual |
 | `/api/processar` | POST | Recebe `planilha` (arquivo) e `modelo` (texto), devolve o dashboard e salva no histórico da empresa |
@@ -343,7 +367,7 @@ docker compose up --build
 - API (via proxy do portal): http://127.0.0.1:8080/api/saude
 
 Na primeira abertura, use **Criar conta da empresa** (nome da empresa,
-seu nome, e-mail e senha de pelo menos 10 caracteres). Empresas,
+seu nome, e-mail e senha forte de pelo menos 12 caracteres). Empresas,
 usuários e histórico ficam num volume do Docker (`aurimetrics-dados`),
 então continuam lá ao reiniciar os containers. Para apagar tudo e
 começar do zero: `docker compose down -v`.
@@ -416,8 +440,28 @@ guardado cifrado no banco.
 
 ## Segurança
 
-- Senhas guardadas com hash forte (scrypt) e senha mínima de 10 caracteres;
-  tentativas de login repetidas são bloqueadas por alguns minutos
+- Senhas guardadas com hash forte (scrypt); senha nova precisa ser
+  forte (12+ caracteres, três tipos ou frase longa) e senha comum,
+  sequência óbvia ou contendo e-mail/nome/empresa é recusada com
+  aviso (`validar_senha` em `backend/seguranca.py`, conferência
+  local, sem enviar a senha para fora). Tentativas de login
+  repetidas são bloqueadas por alguns minutos. Conta antiga com
+  senha mais curta continua entrando; a regra vale para senha nova
+  (cadastro, convite, redefinição)
+- **Desconectar todos os aparelhos** com a senha atual encerra todas
+  as sessões do usuário (inclusive a atual) e fica na auditoria
+- **Registro de acessos** (`acessos_conta`): quem entrou e quando,
+  visível só para o dono, retenção de 180 dias, sem IP, aparelho ou
+  localização; falha ao registrar nunca derruba o login
+- **Exportação completa da empresa** só para o dono e com a senha
+  atual: .zip com JSON por área, sempre filtrado por `empresa_id` e
+  só com colunas de negócio — nunca resumo de senha, token de
+  sessão/convite/recuperação, segredo/códigos de duas etapas nem
+  identificador do provedor de pagamento; a exportação fica na
+  auditoria
+- **Privacidade e termos** em páginas próprias
+  (`frontend/privacidade/`, `frontend/termos/`), ligadas no portal,
+  no cadastro e na página de vendas, sem promessa absoluta
 - Sessão com token aleatório em cookie `HttpOnly` + `SameSite=Lax`; o banco
   guarda só o resumo (hash) do token, nunca o token em si. Em produção com
   HTTPS, defina `COOKIE_SEGURO=1`. A sessão expira por inatividade
@@ -451,7 +495,8 @@ guardado cifrado no banco.
   log; recuperação responde igual exista o e-mail ou não e limita os
   pedidos por hora
 - Auditoria de ações por empresa (quem enviou/excluiu/alterou, quando),
-  sem gravar senha nem token
+  sem gravar senha nem token; registro de acessos separado, só com
+  quem/quando
 - Importação do Google restrita a links de `docs.google.com`, com
   redirecionamento só para domínios do Google e limite de 50 MB
 - Pedidos que alteram dados exigem token anti-CSRF da sessão
@@ -486,6 +531,9 @@ guardado cifrado no banco.
 - [x] Painel para TV em tela cheia
 - [x] Comparar filiais/unidades
 - [x] Auditoria de ações (quem enviou/excluiu/alterou, quando)
+- [x] Senha forte obrigatória com recusa de senha comum, desconectar
+      todos os aparelhos, registro de acessos do dono, exportação de
+      todos os dados da empresa e páginas de privacidade/termos
 - [x] Análises de decisão: produto lucrativo x parado, clientes que
       atrasam, dia/horário de maior venda, despesas que cresceram,
       prazos da semana e previsão do próximo mês (estimativa)

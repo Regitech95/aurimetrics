@@ -701,8 +701,8 @@ function mostrarAreaEmpresa(dados) {
   carregarModelos();
   carregarHistorico();
   carregarAlertas();
-  el("painel-seguranca").hidden = meuPapel !== "dono";
-  if (meuPapel === "dono") carregarSeguranca();
+  el("painel-seguranca").hidden = false;
+  carregarSeguranca();
   carregarEquipe();
   carregarAgendamento();
   carregarMetas();
@@ -949,7 +949,7 @@ async function enviarDoisFatores(evento) {
   }
 }
 
-// ---------- Segurança da conta (duas etapas, só o dono) ----------
+// ---------- Segurança da conta ----------
 
 function mensagemSeguranca(texto, tipo = "") {
   const mensagem = el("mensagem-seguranca");
@@ -962,19 +962,60 @@ function mostrarCodigosRecuperacao(codigos) {
   el("seguranca-codigos-caixa").hidden = !(codigos || []).length;
 }
 
+const NOMES_ACESSO = {
+  cadastro: "Criou a conta e entrou",
+  login: "Entrou com e-mail e senha",
+  login_dois_fatores: "Entrou com verificação em duas etapas",
+  convite_aceito: "Aceitou o convite e entrou",
+};
+
+async function carregarAcessos() {
+  if (meuPapel !== "dono") return;
+  try {
+    const resposta = await chamarApi("/api/seguranca/acessos", {}, 15000);
+    if (!resposta.ok) return;
+    const acessos = (await resposta.json()).acessos;
+    const caixa = el("lista-acessos");
+    caixa.innerHTML = "";
+    if (!acessos.length) {
+      caixa.innerHTML = `<p class="historico-vazio">Nenhum acesso
+        registrado ainda.</p>`;
+      return;
+    }
+    for (const acesso of acessos) {
+      const item = document.createElement("div");
+      item.className = "historico-item";
+      item.innerHTML =
+        `<div class="historico-info"><strong></strong><span></span></div>`;
+      item.querySelector("strong").textContent =
+        `${acesso.usuario_nome || "usuário"} — ` +
+        `${NOMES_ACESSO[acesso.evento] || acesso.evento}`;
+      item.querySelector("span").textContent =
+        formatarDataHora(acesso.criado_em);
+      caixa.appendChild(item);
+    }
+  } catch (erro) { /* registro recarrega na próxima abertura */ }
+}
+
 async function carregarSeguranca() {
+  const souDono = meuPapel === "dono";
+  el("seguranca-dono").hidden = !souDono;
+  el("seguranca-dois-fatores").hidden = !souDono;
+  if (souDono) carregarAcessos();
   try {
     const resposta = await chamarApi(
       "/api/seguranca/dois-fatores", {}, 15000);
     if (!resposta.ok) return;
     const dados = await resposta.json();
     const minutos = dados.sessao_inatividade_minutos;
-    el("seguranca-estado").textContent = dados.ativo
-      ? `Verificação em duas etapas ativa. Códigos de recuperação ` +
-        `restantes: ${dados.codigos_recuperacao_restantes}.` +
-        (minutos ? ` A sessão expira após ${minutos} minutos sem uso.` : "")
-      : "Verificação em duas etapas ainda não ativada." +
-        (minutos ? ` A sessão expira após ${minutos} minutos sem uso.` : "");
+    const expira = minutos
+      ? ` A sessão expira após ${minutos} minutos sem uso.` : "";
+    el("seguranca-estado").textContent = !souDono
+      ? `Sua conta está protegida por senha forte.${expira}`
+      : dados.ativo
+        ? `Verificação em duas etapas ativa. Códigos de recuperação ` +
+          `restantes: ${dados.codigos_recuperacao_restantes}.${expira}`
+        : `Verificação em duas etapas ainda não ativada.${expira}`;
     el("btn-seguranca-iniciar").hidden = dados.ativo;
     el("btn-seguranca-confirmar").hidden = true;
     el("btn-seguranca-codigos").hidden = !dados.ativo;
@@ -1058,6 +1099,53 @@ async function desativarDoisFatores() {
   carregarSeguranca();
 }
 
+async function desconectarTodosAparelhos() {
+  if (!window.confirm(
+      "Desconectar todos os aparelhos, inclusive este? " +
+      "Você vai precisar entrar de novo com e-mail e senha.")) return;
+  const dados = await chamarSeguranca(
+    "/api/seguranca/desconectar-todos",
+    { senha: el("seguranca-senha").value },
+    "desconectar os aparelhos");
+  if (!dados) return;
+  el("seguranca-senha").value = "";
+  mostrarTelaAcesso();
+  mostrarMensagemAcesso(dados.mensagem || "Aparelhos desconectados.",
+                        "sucesso");
+}
+
+async function exportarDadosEmpresa() {
+  mensagemSeguranca("Preparando a cópia dos dados...", "carregando");
+  try {
+    const resposta = await chamarApi("/api/seguranca/exportar-dados", {
+      method: "POST",
+      headers: cabecalhosCsrf({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ senha: el("seguranca-senha").value }),
+    }, 120000);
+    if (!resposta.ok) {
+      const dados = await resposta.json().catch(() => ({}));
+      mensagemSeguranca(
+        dados.erro || "Não foi possível baixar a cópia dos dados.",
+        "erro");
+      return;
+    }
+    const arquivo = await resposta.blob();
+    const endereco = URL.createObjectURL(arquivo);
+    const link = document.createElement("a");
+    link.href = endereco;
+    link.download = "aurimetrics-dados-da-empresa.zip";
+    link.click();
+    URL.revokeObjectURL(endereco);
+    el("seguranca-senha").value = "";
+    mensagemSeguranca(
+      "Cópia baixada. Guarde o arquivo num lugar seguro.", "sucesso");
+    carregarAuditoria();
+  } catch (erro) {
+    mensagemSeguranca(
+      mensagemFalhaServidor(erro, "baixar a cópia dos dados"), "erro");
+  }
+}
+
 function configurarSeguranca() {
   el("form-dois-fatores").addEventListener("submit", enviarDoisFatores);
   el("btn-dois-fatores-voltar").addEventListener(
@@ -1070,6 +1158,10 @@ function configurarSeguranca() {
     "click", gerarCodigosRecuperacao);
   el("btn-seguranca-desativar").addEventListener(
     "click", desativarDoisFatores);
+  el("btn-desconectar-todos").addEventListener(
+    "click", desconectarTodosAparelhos);
+  el("btn-exportar-dados").addEventListener(
+    "click", exportarDadosEmpresa);
 }
 
 function configurarAcesso() {
@@ -1625,6 +1717,12 @@ const NOMES_ACAO = {
   meta_excluida: "Excluiu meta",
   importacao_google_sheets: "Importou do Google Sheets",
   plano_alterado: "Trocou de plano",
+  dois_fatores_ativado: "Ativou a verificação em duas etapas",
+  dois_fatores_desativado: "Desativou a verificação em duas etapas",
+  codigos_recuperacao_gerados: "Gerou códigos de recuperação novos",
+  codigo_recuperacao_usado: "Entrou com código de recuperação",
+  desconectou_todos_aparelhos: "Desconectou todos os aparelhos",
+  dados_exportados: "Baixou a cópia dos dados da empresa",
 };
 
 async function carregarAuditoria() {

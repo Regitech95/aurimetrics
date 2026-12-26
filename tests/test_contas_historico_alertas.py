@@ -76,7 +76,7 @@ def test_cadastro_valida_campos_e_senha_curta(cliente):
     assert cadastrar(cliente, email="sem-arroba").status_code == 400
     resposta = cadastrar(cliente, senha="curta")
     assert resposta.status_code == 400
-    assert "10 caracteres" in resposta.get_json()["erro"]
+    assert "12 caracteres" in resposta.get_json()["erro"]
 
 
 def test_cadastro_email_repetido(cliente):

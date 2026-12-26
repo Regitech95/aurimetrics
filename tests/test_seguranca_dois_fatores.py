@@ -302,22 +302,22 @@ def test_membro_nao_mexe_na_seguranca_do_dono(cliente):
     membro = servidor.app.test_client()
     aceito = membro.post("/api/convites/aceitar", json={
         "token": token, "nome": "Membro",
-        "senha": "senha-do-membro-1"})
+        "senha": "Pedra-Forte-123"})
     assert aceito.status_code == 201, aceito.get_json()
     csrf_membro = aceito.get_json()["csrf"]
     # Membro não ativa/desativa a verificação (é do dono).
     assert membro.post(
         "/api/seguranca/dois-fatores/iniciar",
-        json={"senha": "senha-do-membro-1"},
+        json={"senha": "Pedra-Forte-123"},
         headers={"X-CSRF-Token": csrf_membro}).status_code == 403
     assert membro.post(
         "/api/seguranca/dois-fatores/desativar",
-        json={"senha": "senha-do-membro-1", "codigo": "000000"},
+        json={"senha": "Pedra-Forte-123", "codigo": "000000"},
         headers={"X-CSRF-Token": csrf_membro}).status_code == 403
     # E o login do membro não pede código: a verificação é do dono.
     sair(membro)
     resposta = entrar(membro, email="membro@alfa.com.br",
-                      senha="senha-do-membro-1")
+                      senha="Pedra-Forte-123")
     assert resposta.status_code == 200
     assert "dois_fatores_necessario" not in resposta.get_json()
 

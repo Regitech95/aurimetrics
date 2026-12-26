@@ -278,7 +278,7 @@ def test_membro_e_leitor_nao_trocam_de_plano(cliente):
         convidado = outro_cliente()
         aceito = convidado.post("/api/convites/aceitar", json={
             "token": token, "nome": "Convidado",
-            "senha": "senha-do-convidado-123"})
+            "senha": "Cavalo-Azul-123"})
         assert aceito.status_code == 201
         # O convidado enxerga o plano da empresa...
         assert aceito.get_json()["empresa"]["plano"]["id"] == "lojas"

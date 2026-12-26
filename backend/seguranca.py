@@ -1,4 +1,4 @@
-"""Verificação em duas etapas (2FA) do Aurimetrics.
+"""Segurança de conta do Aurimetrics: senha forte e 2FA.
 
 Código de aplicativo autenticador no padrão aberto TOTP (RFC 6238):
 o celular gera um código de 6 dígitos que muda a cada 30 segundos,
@@ -36,6 +36,107 @@ JANELA_PASSOS = 1
 QUANTIDADE_CODIGOS_RECUPERACAO = 8
 
 _ALFABETO_RECUPERACAO = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+
+# ---------- Senha forte ----------
+
+SENHA_MINIMA = 12
+SENHA_MAXIMA = 128
+
+# Senhas mais adivinhadas em vazamentos e tentativas automáticas.
+# A conferência é local (sem custo e sem enviar a senha para fora):
+# compara a forma normalizada, sem acento/caixa/pontuação, e também
+# variações simples como "senha123" ou "futebol2026".
+_SENHAS_COMUNS = {
+    "123456", "1234567", "12345678", "123456789", "1234567890",
+    "654321", "87654321", "111111", "000000", "121212", "112233",
+    "123123", "123321", "qwerty", "qwerty123", "asdfgh", "zxcvbn",
+    "abc123", "abcd1234", "senha", "senha123", "minhasenha",
+    "password", "password123", "passw0rd", "admin", "admin123",
+    "administrador", "usuario", "login123", "teste123", "mudar123",
+    "brasil", "brasil123", "futebol", "flamengo", "corinthians",
+    "palmeiras", "saopaulo", "santos123", "gremio123", "amor123",
+    "teamo123", "deus123", "jesus123", "familia", "felicidade",
+    "aurimetrics", "skyauri", "empresa123", "bemvindo", "welcome123",
+    "letmein", "monkey123", "dragon123", "sunshine", "iloveyou",
+    "princess", "football", "baseball", "superman", "batman123",
+}
+
+
+def _normalizar_texto(valor):
+    import unicodedata
+    sem_acento = unicodedata.normalize("NFKD", str(valor or ""))
+    sem_acento = "".join(c for c in sem_acento
+                         if not unicodedata.combining(c))
+    return "".join(c for c in sem_acento.lower() if c.isalnum())
+
+
+def _tem_sequencia_ou_repeticao(normalizada):
+    if len(set(normalizada)) <= 2:
+        return True
+    sequencias = ("0123456789", "9876543210",
+                  "abcdefghijklmnopqrstuvwxyz",
+                  "zyxwvutsrqponmlkjihgfedcba", "qwertyuiop",
+                  "asdfghjkl", "zxcvbnm")
+    return any(normalizada[i:i + 6] in sequencia
+               for sequencia in sequencias
+               for i in range(max(0, len(normalizada) - 5)))
+
+
+def validar_senha(senha, contexto=()):
+    """Erro claro se a senha for fraca/comum; None se estiver boa.
+
+    Regra: 12 a 128 caracteres e pelo menos três tipos entre
+    minúscula, maiúscula, número e símbolo — ou uma frase longa de
+    20+ caracteres com espaços (frase-senha). Senha comum, sequência
+    óbvia, repetição ou senha contendo e-mail/nome/empresa é
+    recusada com aviso, em vez de aceitar calado.
+    """
+    if not isinstance(senha, str):
+        return (f"A senha precisa ter pelo menos {SENHA_MINIMA} "
+                "caracteres. Use uma frase que só você sabe, com "
+                "números ou símbolos no meio.")
+    if len(senha) > SENHA_MAXIMA:
+        return f"A senha pode ter no máximo {SENHA_MAXIMA} caracteres."
+    # Senha comum avisa como comum mesmo se também for curta/fraca:
+    # é o aviso que faz a pessoa trocar de verdade.
+    normalizada = _normalizar_texto(senha)
+    base_sem_numeros = normalizada.rstrip("0123456789")
+    if (normalizada in _SENHAS_COMUNS
+            or base_sem_numeros in _SENHAS_COMUNS
+            or _tem_sequencia_ou_repeticao(normalizada)):
+        return ("Essa senha é muito comum e fácil de adivinhar. "
+                "Escolha outra, que você não use em nenhum outro "
+                "site.")
+    if len(senha) < SENHA_MINIMA:
+        return (f"A senha precisa ter pelo menos {SENHA_MINIMA} "
+                "caracteres. Use uma frase que só você sabe, com "
+                "números ou símbolos no meio.")
+    tipos = sum((
+        any(c.islower() for c in senha),
+        any(c.isupper() for c in senha),
+        any(c.isdigit() for c in senha),
+        any(not c.isalnum() and not c.isspace() for c in senha),
+    ))
+    frase_longa = len(senha) >= 20 and " " in senha.strip()
+    if tipos < 3 and not frase_longa:
+        return ("A senha está fraca: misture pelo menos três tipos "
+                "entre letras minúsculas, maiúsculas, números e "
+                "símbolos — ou use uma frase longa com espaços.")
+    trechos = set()
+    for item in contexto or ():
+        texto = str(item or "")
+        # E-mail inteiro, parte antes do @, domínio e cada palavra do
+        # nome/empresa: "Ana-alfa-123" não pode passar.
+        candidatos = [texto, texto.split("@")[0]]
+        candidatos += texto.replace("@", " ").replace(".", " ").split()
+        for candidato in candidatos:
+            trecho = _normalizar_texto(candidato)
+            if len(trecho) >= 4:
+                trechos.add(trecho)
+    if any(trecho in normalizada for trecho in trechos):
+        return ("A senha não pode conter seu e-mail, seu nome ou "
+                "o nome da empresa. Escolha outra.")
+    return None
 
 
 def gerar_segredo():

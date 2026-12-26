@@ -65,11 +65,14 @@
         <div class="campo">
           <label for="acesso-senha">Senha</label>
           <input id="acesso-senha" type="password" autocomplete="current-password" required>
-          <p class="campo-ajuda" id="ajuda-senha" hidden>Pelo menos 10 caracteres.</p>
+          <p class="campo-ajuda" id="ajuda-senha" hidden>Pelo menos 12 caracteres, misturando letras, números e símbolo — ou uma frase longa. Senha comum é recusada.</p>
         </div>
         <button id="btn-acesso" class="btn btn-principal" type="submit">Entrar</button>
         <button id="btn-esqueci" class="btn-link" type="button">Esqueci minha senha</button>
         <p id="mensagem-acesso" class="mensagem" role="status" aria-live="polite"></p>
+        <p class="campo-ajuda">Ao criar a conta, você concorda com os
+           <a href="termos/">Termos de uso</a> e a
+           <a href="privacidade/">Política de privacidade</a>.</p>
       </form>
       <form id="form-dois-fatores" hidden>
         <p class="acesso-ajuda">Senha conferida. Agora informe o código
@@ -94,7 +97,7 @@
         <div class="campo">
           <label for="token-senha">Nova senha</label>
           <input id="token-senha" type="password" autocomplete="new-password">
-          <p class="campo-ajuda">Pelo menos 10 caracteres.</p>
+          <p class="campo-ajuda">Pelo menos 12 caracteres, misturando letras, números e símbolo — ou uma frase longa. Senha comum é recusada.</p>
         </div>
         <button id="btn-token" class="btn btn-principal" type="submit">Salvar</button>
         <p id="mensagem-token" class="mensagem" role="status" aria-live="polite"></p>
@@ -257,16 +260,42 @@
     <section class="painel" id="painel-seguranca" aria-labelledby="titulo-seguranca" hidden>
       <h2 id="titulo-seguranca">Segurança da conta</h2>
       <p class="acesso-ajuda" id="seguranca-estado"></p>
-      <p class="acesso-ajuda">Com a verificação em duas etapas, entrar
-         pede a senha <strong>e</strong> o código do seu aplicativo
-         autenticador. Se perder o celular, os códigos de recuperação
-         (cada um vale uma vez) deixam você entrar. A sessão também
-         expira depois de um tempo sem uso, pedindo login de novo.</p>
+      <p class="acesso-ajuda">A sessão expira depois de um tempo sem
+         uso, pedindo login de novo. Se perder um aparelho ou notar
+         um acesso estranho, desconecte todos os aparelhos: todo
+         mundo entra de novo com e-mail e senha.</p>
       <div class="campo">
         <label for="seguranca-senha">Sua senha atual</label>
         <input id="seguranca-senha" type="password"
                autocomplete="current-password">
+        <p class="campo-ajuda">Pedimos a senha atual para desconectar
+           aparelhos, mexer na verificação em duas etapas e baixar a
+           cópia dos dados da empresa.</p>
       </div>
+      <div class="acoes">
+        <button id="btn-desconectar-todos" class="btn btn-secundario" type="button">Desconectar todos os aparelhos</button>
+      </div>
+      <div id="seguranca-dono" hidden>
+        <h3>Dados da empresa</h3>
+        <p class="acesso-ajuda">Baixe uma cópia de todos os dados da
+           empresa (relatórios, equipe, metas, auditoria, acessos e
+           contabilidade) num arquivo .zip. Senhas e códigos de
+           segurança nunca vão nessa cópia.</p>
+        <div class="acoes">
+          <button id="btn-exportar-dados" class="btn btn-secundario" type="button">Baixar cópia dos dados da empresa</button>
+        </div>
+        <h3>Registro de acessos</h3>
+        <p class="acesso-ajuda">Quem entrou na empresa e quando, nos
+           últimos 180 dias. Não guardamos endereço de internet nem
+           localização.</p>
+        <div id="lista-acessos" class="historico"></div>
+      </div>
+      <div id="seguranca-dois-fatores" hidden>
+        <h3>Verificação em duas etapas (dono)</h3>
+        <p class="acesso-ajuda">Com a verificação em duas etapas, entrar
+           pede a senha <strong>e</strong> o código do seu aplicativo
+           autenticador. Se perder o celular, os códigos de recuperação
+           (cada um vale uma vez) deixam você entrar.</p>
       <div class="campo" id="campo-seguranca-codigo" hidden>
         <label for="seguranca-codigo">Código do autenticador (ou de recuperação)</label>
         <input id="seguranca-codigo" type="text"
@@ -291,6 +320,7 @@
            seguro</strong> (impresso ou num cofre de senhas). Cada um
            vale uma única vez e eles aparecem só agora:</p>
         <pre class="codigos-recuperacao" id="seguranca-codigos"></pre>
+      </div>
       </div>
       <p id="mensagem-seguranca" class="mensagem" role="status" aria-live="polite"></p>
     </section>
@@ -473,6 +503,9 @@
   <footer class="rodape">
     <div class="container">
       <p>Aurimetrics — relatórios automáticos para empresas de todos os tamanhos.</p>
+      <p><a href="privacidade/">Política de privacidade</a> ·
+         <a href="termos/">Termos de uso</a> ·
+         <a href="vendas/">Planos</a></p>
     </div>
   </footer>
 </body>
